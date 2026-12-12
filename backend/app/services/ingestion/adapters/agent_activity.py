@@ -11,6 +11,8 @@ agents.
 import re
 from typing import Any
 
+from app.services import malware_hashes
+from app.services.ingestion.adapters import windows_threats
 from app.services.ingestion.base import NormalizedEvent, Signal, clean, to_int
 
 ACTIVITY_TYPES = (
@@ -206,7 +208,129 @@ def ssh_key_change(data: dict) -> NormalizedEvent:
     return event
 
 
+# --- Windows persistence (the agent's Sysmon 11-13 / Autoruns equivalent) ---
+#
+# Installing software adds autoruns, services and tasks all the time, so what
+# matters is where the program lives and how it is started. Ordinary installs
+# (Program Files, Windows) are recorded without an alert.
+
+WINDOWS_PERSISTENCE = {"registry_autorun", "windows_service", "scheduled_task", "startup_folder"}
+
+WINDOWS_LABELS = {
+    "registry_autorun": "Autorun registry entry",
+    "windows_service": "Windows service",
+    "scheduled_task": "Scheduled task",
+    "startup_folder": "Startup folder item",
+}
+
+WINDOWS_TECHNIQUES = {
+    "registry_autorun": "T1547.001",
+    "windows_service": "T1543.003",
+    "scheduled_task": "T1053.005",
+    "startup_folder": "T1547.001",
+}
+
+# Places legitimate software essentially never changes. Any change is an alert.
+WINDOWS_HIJACKS = [
+    (re.compile(r"\\winlogon\\(shell|userinit)$", re.I),
+     "Winlogon Shell/Userinit changed (runs at every sign-in)", "T1547.004"),
+    (re.compile(r"\\appinit_dlls$", re.I),
+     "AppInit_DLLs set (a DLL loaded into every program)", "T1546.010"),
+    (re.compile(r"\\image file execution options\\[^\\]+\\debugger$", re.I),
+     "Program hijacked through Image File Execution Options", "T1546.012"),
+    (re.compile(r"\\session manager\\bootexecute$", re.I),
+     "BootExecute changed (runs before Windows starts)", "T1547.001"),
+]
+
+# Folders legitimate software does not run from.
+WINDOWS_ABUSED_FOLDER = re.compile(
+    r"\\(users\\public|\$recycle\.bin|perflogs|appdata\\local\\temp|windows\\temp|downloads)\\", re.I,
+)
+# Per-user and shared data folders: legitimate for some apps, worth a look.
+WINDOWS_USER_FOLDER = re.compile(r"\\(appdata|programdata)\\", re.I)
+WINDOWS_MICROSOFT_DATA = re.compile(r"\\programdata\\microsoft\\", re.I)
+
+
+def _windows_persistence(data: dict) -> NormalizedEvent:
+    category = clean(data.get("category")) or "unknown"
+    change = clean(data.get("change")) or "modified"
+    path = clean(data.get("path")) or "?"
+    command = clean(data.get("command")) or ""
+    location = clean(data.get("target")) or command or path
+    label = WINDOWS_LABELS.get(category, "Startup item")
+    technique = WINDOWS_TECHNIQUES.get(category, "T1547")
+
+    event = NormalizedEvent(
+        event_type="persistence_change", severity=2, action=change,
+        process_command_line=command or None,
+        message=f"{label} {change}: {path}" + (f" -> {command}" if command else ""),
+    )
+
+    if change == "removed":
+        event.severity = 1
+        return event
+
+    def flag(rule, title, severity, techniques):
+        event.severity = severity
+        event.signal = Signal(rule=rule, title=title, severity=severity, mitre_techniques=techniques)
+        return event
+
+    # 1. What it runs: an encoded PowerShell, mshta from the web, ...
+    found = windows_threats.inspect_process(command, command, None, None) if command else None
+    if found is not None:
+        return flag("persistence:suspicious_command",
+                    f"{label} set to run a suspicious command: {command[:160]}",
+                    max(found.severity, 4), [technique, *found.mitre_techniques])
+
+    # 2. Places only an attacker changes.
+    if category == "registry_autorun":
+        for pattern, title, hijack in WINDOWS_HIJACKS:
+            if pattern.search(path):
+                return flag("persistence:system_hijack", f"{title}: {command[:160]}", 5, [hijack])
+
+    # 3. Where the program lives.
+    if WINDOWS_ABUSED_FOLDER.search(location):
+        return flag("persistence:autorun_from_abused_folder",
+                    f"{label} {change} to start {location} automatically", 4, [technique])
+
+    if category == "startup_folder":
+        shortcut = path.lower().endswith(".lnk")
+        return flag("persistence:startup_folder",
+                    f"{'Shortcut' if shortcut else 'Program'} placed in a Startup folder: {path}",
+                    3 if shortcut else 4, [technique])
+
+    if WINDOWS_USER_FOLDER.search(location) and not WINDOWS_MICROSOFT_DATA.search(location):
+        # A service has no business running from a user's folder.
+        severity = 4 if category == "windows_service" else 3
+        return flag("persistence:new_autorun",
+                    f"{label} {change} to start {location} automatically", severity, [technique])
+
+    return event
+
+
+def _windows_dropped(data: dict) -> NormalizedEvent:
+    change = clean(data.get("change")) or "added"
+    path = clean(data.get("path")) or "?"
+
+    event = NormalizedEvent(
+        event_type="file_integrity_change", severity=2, action=change,
+        message=f"Executable {path} was {change}.",
+    )
+    if change == "removed":
+        event.severity = 1
+        return event
+
+    found = windows_threats.inspect_file(path, None, None)
+    if found is not None:
+        event.severity = found.severity
+        event.signal = found
+    return event
+
+
 def persistence_change(data: dict) -> NormalizedEvent:
+    if data.get("platform") == "windows" and data.get("category") in WINDOWS_PERSISTENCE:
+        return _windows_persistence(data)
+
     category = clean(data.get("category")) or "unknown"
     change = clean(data.get("change")) or "modified"
     path = clean(data.get("path")) or "?"
@@ -258,6 +382,9 @@ def persistence_change(data: dict) -> NormalizedEvent:
 
 
 def file_integrity_change(data: dict) -> NormalizedEvent:
+    if data.get("platform") == "windows" and data.get("category") == "dropped_executable":
+        return _windows_dropped(data)
+
     category = clean(data.get("category")) or "unknown"
     change = clean(data.get("change")) or "modified"
     path = clean(data.get("path")) or "?"
@@ -315,10 +442,28 @@ def file_integrity_change(data: dict) -> NormalizedEvent:
     return event
 
 
+def _with_malware_check(handler, what: str):
+    """Whatever else a change means, a known-malware fingerprint is critical."""
+
+    def run(data: dict) -> NormalizedEvent:
+        event = handler(data)
+
+        if data.get("sha256") and data.get("change") != "removed":
+            match = malware_hashes.lookup(data.get("sha256"))
+            if match is not None:
+                where = clean(data.get("target")) or clean(data.get("path")) or "a file"
+                event.severity = 5
+                event.signal = malware_hashes.signal_for(match, f"{what}: {where}")
+
+        return event
+
+    return run
+
+
 HANDLERS = {
     "login_session": login_session,
     "account_change": account_change,
     "ssh_key_change": ssh_key_change,
-    "persistence_change": persistence_change,
-    "file_integrity_change": file_integrity_change,
+    "persistence_change": _with_malware_check(persistence_change, "set to start automatically"),
+    "file_integrity_change": _with_malware_check(file_integrity_change, "found on disk"),
 }

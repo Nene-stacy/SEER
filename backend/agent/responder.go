@@ -12,8 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -49,8 +47,6 @@ type ResponderConfig struct {
 	MaxBlocks int `json:"max_blocks"`
 }
 
-const defaultResponderConfigPath = "/etc/seer-agent/responder.json"
-
 func LoadResponderConfig(path string) (*ResponderConfig, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -66,8 +62,11 @@ func LoadResponderConfig(path string) (*ResponderConfig, error) {
 		cfg.Socket = defaultResponderSocket
 	}
 	if cfg.Journal == "" {
-		cfg.Journal = "/var/lib/seer-responder/journal.json"
+		cfg.Journal = defaultJournalPath
 	}
+	// Linux: user IDs below this are system accounts and root.
+	// Windows: RIDs below this are built-in accounts (Administrator 500,
+	// Guest 501, DefaultAccount 503, ...). Neither is ever locked.
 	if cfg.MinUserID <= 0 {
 		cfg.MinUserID = 1000
 	}
@@ -85,8 +84,6 @@ func LoadResponderConfig(path string) (*ResponderConfig, error) {
 
 	return &cfg, nil
 }
-
-const defaultResponderSocket = "/run/seer-responder/responder.sock"
 
 // ---- journal ----------------------------------------------------------
 
@@ -125,10 +122,19 @@ type Journal struct {
 	Blocks map[string]blockEntry `json:"blocks"`
 	Locks  map[string]lockEntry  `json:"locks"`
 	Notes  []Note                `json:"notes"`
+
+	// Endpoint actions (responder_endpoint.go). Everything SEER moves or
+	// removes is kept here so it can be put back exactly as it was.
+	Quarantine map[string]quarantineEntry `json:"quarantine,omitempty"`
+	Removed    map[string]removalEntry    `json:"removed,omitempty"`
+	Isolation  *isolationEntry            `json:"isolation,omitempty"`
 }
 
 func newJournal() *Journal {
-	return &Journal{Seen: map[string]seenEntry{}, Blocks: map[string]blockEntry{}, Locks: map[string]lockEntry{}}
+	return &Journal{
+		Seen: map[string]seenEntry{}, Blocks: map[string]blockEntry{}, Locks: map[string]lockEntry{},
+		Quarantine: map[string]quarantineEntry{}, Removed: map[string]removalEntry{},
+	}
 }
 
 // ---- responder --------------------------------------------------------
@@ -141,11 +147,33 @@ type Responder struct {
 
 	// File locations, replaceable in tests.
 	PasswdPath, ShadowPath, GroupPath, UtmpPath, ResolvPath, ProcDir string
-	// Own addresses and gateways, replaceable in tests.
+	// Own addresses, gateways and DNS servers, replaceable in tests.
 	LocalAddrs func() []net.IP
 	Gateways   func() []net.IP
+	DNSServers func() []net.IP
 	ServerIPs  func() []net.IP
 	Kill       func(pid int) error
+
+	// Endpoint actions: ending malware, quarantine, persistence removal and
+	// isolation (responder_endpoint.go). Set per operating system in
+	// setPlatformDefaults and replaced by fakes in tests.
+	Windows bool
+	// ProcessExecutable names the program a process runs (shown) and a path
+	// its bytes can be read from (readable; /proc/<pid>/exe on Linux, so a
+	// program that deleted itself can still be fingerprinted).
+	ProcessExecutable func(pid int) (shown, readable string, err error)
+	ProcessList       func() []int
+	ForceKill         func(pid int) error
+	Registry          registryEditor
+	QuarantineDir     string
+	TasksDir          string
+	SystemRoot        string
+	// Folders SEER never moves files out of, and the exceptions inside them.
+	ProtectedDirs  []string
+	ProtectedFiles []string
+	AllowedDirs    []string
+	// The agent's own program and state. Never touched.
+	SelfPaths []string
 
 	mu      sync.Mutex
 	journal *Journal
@@ -157,22 +185,23 @@ func NewResponder(cfg *ResponderConfig, firewall Firewall, run Runner) (*Respond
 
 	r := &Responder{
 		Config: cfg, Firewall: firewall, Run: run, Now: time.Now,
-		PasswdPath: "/etc/passwd", ShadowPath: "/etc/shadow", GroupPath: "/etc/group",
-		UtmpPath: "/var/run/utmp", ResolvPath: "/etc/resolv.conf", ProcDir: "/proc",
 		pub: ed25519.PublicKey(raw), journal: newJournal(),
 	}
 
 	r.LocalAddrs = localAddresses
-	r.Gateways = func() []net.IP {
-		content, _ := os.ReadFile("/proc/net/route")
-		var ips []net.IP
-		for gateway := range parseGateways(string(content)) {
-			ips = append(ips, net.ParseIP(gateway))
-		}
-		return ips
-	}
 	r.ServerIPs = func() []net.IP { return resolveHost(cfg.ServerURL) }
-	r.Kill = func(pid int) error { _, err := r.Run.Run("kill", "-TERM", strconv.Itoa(pid)); return err }
+
+	// Gateways, DNS servers, account files and how to end a process differ
+	// per operating system (responder_accounts_unix.go / _windows.go).
+	r.setPlatformDefaults()
+
+	// Quarantined files live next to the journal, in a folder only the
+	// helper can read.
+	r.QuarantineDir = filepath.Join(filepath.Dir(cfg.Journal), "quarantine")
+	r.SelfPaths = append(r.SelfPaths, filepath.Dir(cfg.Journal))
+	if self, err := os.Executable(); err == nil {
+		r.SelfPaths = append(r.SelfPaths, self)
+	}
 
 	if err := r.loadJournal(); err != nil {
 		return nil, err
@@ -225,6 +254,12 @@ func (r *Responder) loadJournal() error {
 	}
 	if journal.Locks == nil {
 		journal.Locks = map[string]lockEntry{}
+	}
+	if journal.Quarantine == nil {
+		journal.Quarantine = map[string]quarantineEntry{}
+	}
+	if journal.Removed == nil {
+		journal.Removed = map[string]removalEntry{}
 	}
 
 	r.journal = journal
@@ -388,9 +423,9 @@ func clampSeconds(seconds int64, fallback int64) int64 {
 }
 
 // perform maps an action name to the code that does it. The list is fixed on
-// purpose: SEER can ask for these five things and nothing else, so even a
-// fully compromised SEER server cannot make this root helper run an
-// arbitrary command.
+// purpose: SEER can ask for these things and nothing else, so even a fully
+// compromised SEER server cannot make this root helper run an arbitrary
+// command. Every action that changes the machine has an opposite here too.
 func (r *Responder) perform(command commandPayload, now time.Time) CommandResult {
 	args := command.RawArgs
 	if args == nil {
@@ -411,6 +446,23 @@ func (r *Responder) perform(command commandPayload, now time.Time) CommandResult
 	case "end_session":
 		pid, _ := intArg(args, "pid")
 		return r.endSession(command, stringArg(args, "user"), stringArg(args, "tty"), int(pid))
+	case "kill_process":
+		pid, _ := intArg(args, "pid")
+		all, _ := args["all_instances"].(bool)
+		return r.killProcess(command, int(pid), stringArg(args, "sha256"), stringArg(args, "path"), all)
+	case "quarantine_file":
+		return r.quarantineFile(command, stringArg(args, "path"), stringArg(args, "sha256"), now)
+	case "restore_file":
+		return r.restoreFile(command, stringArg(args, "quarantine_id"))
+	case "remove_persistence":
+		return r.removePersistence(command, stringArg(args, "category"), stringArg(args, "path"), stringArg(args, "sha256"), now)
+	case "restore_persistence":
+		return r.restorePersistence(command, stringArg(args, "backup_id"))
+	case "isolate_host":
+		seconds, _ := intArg(args, "duration_seconds")
+		return r.isolateHost(command, clampSeconds(seconds, 4*3600), now)
+	case "release_host":
+		return r.releaseHost(command, "released on request")
 	}
 
 	return refused("%q is not an action this helper performs", command.Action)
@@ -441,12 +493,9 @@ func (r *Responder) protectedReason(ip net.IP) string {
 		}
 	}
 
-	if content, err := os.ReadFile(r.ResolvPath); err == nil {
-		for _, line := range strings.Split(string(content), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) >= 2 && fields[0] == "nameserver" && net.ParseIP(fields[1]) != nil && net.ParseIP(fields[1]).Equal(ip) {
-				return "it is this server's DNS server"
-			}
+	for _, dns := range r.DNSServers() {
+		if dns.Equal(ip) {
+			return "it is this server's DNS server"
 		}
 	}
 
@@ -548,169 +597,6 @@ func humanDuration(seconds int64) string {
 	return fmt.Sprintf("%.0f minutes", duration.Minutes())
 }
 
-// ---- accounts ---------------------------------------------------------
-
-// Account names are checked against a strict pattern before they are passed to
-// usermod, so a crafted name can never be read as a command-line option.
-var accountName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.$-]{0,31}$`)
-
-func (r *Responder) lookupAccount(user string) (Account, bool) {
-	content, err := os.ReadFile(r.PasswdPath)
-	if err != nil {
-		return Account{}, false
-	}
-	for _, account := range parsePasswd(string(content)) {
-		if account.Name == user {
-			return account, true
-		}
-	}
-	return Account{}, false
-}
-
-// shadowExpiry returns the account expiry field of /etc/shadow.
-func (r *Responder) shadowExpiry(user string) string {
-	content, err := os.ReadFile(r.ShadowPath)
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(content), "\n") {
-		fields := strings.Split(line, ":")
-		if len(fields) > 7 && fields[0] == user {
-			return fields[7]
-		}
-	}
-	return ""
-}
-
-// lockAccount disables a user's logins for a limited time. It refuses root,
-// system accounts and anything on the protected list, because locking those
-// could take the server out of the owner's hands.
-func (r *Responder) lockAccount(command commandPayload, user string, seconds int64, now time.Time) CommandResult {
-	if !accountName.MatchString(user) {
-		return refused("%q is not a valid account name", user)
-	}
-
-	account, found := r.lookupAccount(user)
-	switch {
-	case !found:
-		return refused("there is no account %q", user)
-	case account.UID < r.Config.MinUserID:
-		return refused("will not lock %s: user ID %d is below %d (system and root accounts are never locked)", user, account.UID, r.Config.MinUserID)
-	}
-
-	for _, protected := range r.Config.ProtectedUsers {
-		if protected == user {
-			return refused("will not lock %s: it is on this server's protected list", user)
-		}
-	}
-
-	if command.DryRun {
-		return CommandResult{Outcome: "ok", Message: fmt.Sprintf("practice mode: would lock %s for %s", user, humanDuration(seconds))}
-	}
-
-	// Remember the account's original expiry date so unlocking puts it back
-	// exactly as it was. If we already hold a lock, keep the first value (the
-	// current one is our own "expired" marker, not the real original).
-	entry, already := r.journal.Locks[user]
-	previous := entry.PrevExpire
-	if !already {
-		previous = r.shadowExpiry(user)
-	}
-
-	// -L stops password logins; expiring the account also stops SSH key logins.
-	if out, err := r.Run.Run("usermod", "-L", "-e", "1", user); err != nil {
-		return CommandResult{Outcome: "failed", Message: "could not lock the account: " + out}
-	}
-
-	until := now.Add(time.Duration(seconds) * time.Second)
-	r.journal.Locks[user] = lockEntry{PrevExpire: previous, Until: until.Unix(), Command: command.ID}
-
-	return CommandResult{
-		Outcome: "ok",
-		Message: fmt.Sprintf("account %s locked for %s", user, humanDuration(seconds)),
-		Details: map[string]any{"user": user, "until": until.UTC().Format(time.RFC3339)},
-	}
-}
-
-// unlockAccount reverses a lock that SEER made. It refuses accounts that SEER
-// did not lock itself, so it can never re-enable an account an administrator
-// disabled on purpose.
-func (r *Responder) unlockAccount(command commandPayload, user, reason string) CommandResult {
-	if !accountName.MatchString(user) {
-		return refused("%q is not a valid account name", user)
-	}
-
-	entry, ours := r.journal.Locks[user]
-	if !ours {
-		return refused("%s was not locked by SEER, so SEER will not unlock it", user)
-	}
-
-	if command.DryRun {
-		return CommandResult{Outcome: "ok", Message: "practice mode: would unlock " + user}
-	}
-
-	if out, err := r.Run.Run("usermod", "-U", "-e", entry.PrevExpire, user); err != nil {
-		return CommandResult{Outcome: "failed", Message: "could not unlock the account: " + out}
-	}
-
-	delete(r.journal.Locks, user)
-	return CommandResult{Outcome: "ok", Message: fmt.Sprintf("account %s unlocked (%s)", user, reason)}
-}
-
-// ---- sessions ---------------------------------------------------------
-
-// Only ordinary terminal names are accepted (pts/3, tty1). Anything else is
-// refused before it gets near a process signal.
-var ttyName = regexp.MustCompile(`^(pts/\d{1,6}|tty\d{1,3})$`)
-
-// endSession logs a user out by killing their login session. Before it sends
-// any signal it proves three things: the login record matches the user, the
-// terminal and the process id; and the process really is a login service
-// (sshd or login). This stops a stale or forged record from making us kill
-// an unrelated program that reused the process id.
-func (r *Responder) endSession(command commandPayload, user, tty string, pid int) CommandResult {
-	if !accountName.MatchString(user) || !ttyName.MatchString(tty) || pid <= 1 {
-		return refused("the session description is not valid")
-	}
-
-	content, err := os.ReadFile(r.UtmpPath)
-	if err != nil {
-		return CommandResult{Outcome: "failed", Message: "cannot read the login records"}
-	}
-
-	live := false
-	for _, session := range parseUtmp(content) {
-		if session.User == user && session.TTY == tty && session.PID == pid {
-			live = true
-		}
-	}
-	if !live {
-		return CommandResult{Outcome: "ok", Message: fmt.Sprintf("%s is no longer logged in on %s: nothing to end", user, tty)}
-	}
-
-	// The record can be stale; the process must still be a login service.
-	comm, err := os.ReadFile(filepath.Join(r.ProcDir, strconv.Itoa(pid), "comm"))
-	name := strings.TrimSpace(string(comm))
-	if err != nil || !(strings.HasPrefix(name, "sshd") || name == "login") {
-		return refused("process %d is not a login session (%q), so SEER will not signal it", pid, name)
-	}
-
-	if command.DryRun {
-		return CommandResult{Outcome: "ok", Message: fmt.Sprintf("practice mode: would end %s's session on %s", user, tty)}
-	}
-
-	// First stop whatever the user has running on that terminal, then the
-	// session process itself. Errors from pkill are ignored on purpose: it
-	// exits non-zero when nothing matched, which is fine here.
-	_, _ = r.Run.Run("pkill", "-KILL", "-t", tty, "-u", user)
-
-	if err := r.Kill(pid); err != nil {
-		return CommandResult{Outcome: "failed", Message: "could not end the session: " + err.Error()}
-	}
-
-	return CommandResult{Outcome: "ok", Message: fmt.Sprintf("ended %s's session on %s", user, tty), Details: map[string]any{"user": user, "tty": tty}}
-}
-
 // ---- expiry and restart -----------------------------------------------
 
 // Expire lifts blocks and locks whose time is up, and leaves a note for SEER
@@ -742,12 +628,19 @@ func (r *Responder) Expire() {
 		if entry.Until > now {
 			continue
 		}
-		if _, err := r.Run.Run("usermod", "-U", "-e", entry.PrevExpire, user); err != nil {
+		if err := r.restoreAccount(user, entry.PrevExpire); err != nil {
 			continue
 		}
 		delete(r.journal.Locks, user)
 		r.journal.Notes = append(r.journal.Notes, Note{ID: "expire-" + entry.Command, Command: entry.Command, Message: "lock on " + user + " expired and was removed"})
 		changed = true
+	}
+
+	if entry := r.journal.Isolation; entry != nil && entry.Until <= now {
+		if r.endIsolation() == nil {
+			r.journal.Notes = append(r.journal.Notes, Note{ID: "expire-" + entry.Command, Command: entry.Command, Message: "network isolation expired and was lifted"})
+			changed = true
+		}
 	}
 
 	if changed {
@@ -770,6 +663,13 @@ func (r *Responder) Reconcile() {
 		}
 		if ip := net.ParseIP(address); ip != nil {
 			_ = r.Firewall.Block(ip)
+		}
+	}
+
+	// Isolation rules do not survive a reboot on Linux either.
+	if entry := r.journal.Isolation; entry != nil && entry.Until > now {
+		if isolator, ok := r.Firewall.(Isolator); ok {
+			_, _ = isolator.Isolate(parseNets(entry.Allowed))
 		}
 	}
 }
@@ -805,6 +705,8 @@ type ResponderStatus struct {
 	Ready          bool   `json:"ready"`
 	ActiveBlocks   int    `json:"active_blocks"`
 	LockedAccounts int    `json:"locked_accounts"`
+	Quarantined    int    `json:"quarantined"`
+	Isolated       bool   `json:"isolated"`
 	Message        string `json:"message,omitempty"`
 }
 
@@ -814,6 +716,7 @@ func (r *Responder) Status() ResponderStatus {
 
 	return ResponderStatus{
 		Ready: true, ActiveBlocks: len(r.journal.Blocks), LockedAccounts: len(r.journal.Locks),
+		Quarantined: len(r.journal.Quarantine), Isolated: r.journal.Isolation != nil,
 		Message: "using " + r.Firewall.Name(),
 	}
 }
@@ -827,15 +730,23 @@ func (r *Responder) Reset() string {
 
 	unlocked := 0
 	for user, entry := range r.journal.Locks {
-		if _, err := r.Run.Run("usermod", "-U", "-e", entry.PrevExpire, user); err == nil {
+		if err := r.restoreAccount(user, entry.PrevExpire); err == nil {
 			unlocked++
 		}
 	}
 
+	isolated := ""
+	if r.journal.Isolation != nil && r.endIsolation() == nil {
+		isolated = ", lifted network isolation"
+	}
+
+	// Quarantined files and removed autoruns are deliberately left as they
+	// are: putting malware back is not what a kill switch is for. They stay
+	// in the journal, so SEER can still restore them one by one.
 	blocks := len(r.journal.Blocks)
 	r.journal.Blocks = map[string]blockEntry{}
 	r.journal.Locks = map[string]lockEntry{}
 	_ = r.save()
 
-	return fmt.Sprintf("removed %d blocks and unlocked %d accounts", blocks, unlocked)
+	return fmt.Sprintf("removed %d blocks and unlocked %d accounts%s", blocks, unlocked, isolated)
 }

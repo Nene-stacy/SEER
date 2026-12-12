@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -48,6 +49,10 @@ type Config struct {
 	ResponderSocket string `json:"responder_socket"`
 	// Extra web folders to watch for new or changed scripts.
 	WatchWebPaths []string `json:"watch_web_paths"`
+	// Windows only: Event Log channels to read instead of SEER's defaults
+	// (every event in each listed channel is sent), and how often to look.
+	EventChannels    []string `json:"event_channels"`
+	EventPollSeconds int      `json:"event_poll_seconds"`
 }
 
 func (c *Config) ActivityEnabled() bool {
@@ -57,8 +62,6 @@ func (c *Config) ActivityEnabled() bool {
 func (c *Config) NetworkEnabled() bool {
 	return c.NetworkMonitoring == nil || *c.NetworkMonitoring
 }
-
-const defaultConfigPath = "/etc/seer-agent/config.json"
 
 func LoadConfig(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
@@ -86,7 +89,7 @@ func (c *Config) applyDefaults() {
 	c.APIKey = strings.TrimSpace(c.APIKey)
 
 	if c.StateDir == "" {
-		c.StateDir = "/var/lib/seer-agent"
+		c.StateDir = defaultStateDir
 	}
 	if c.BatchSize <= 0 {
 		c.BatchSize = 500
@@ -105,6 +108,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.NetworkIntervalSeconds < 2 {
 		c.NetworkIntervalSeconds = 10
+	}
+	if c.EventPollSeconds <= 0 {
+		c.EventPollSeconds = 5
 	}
 }
 
@@ -137,7 +143,7 @@ func (c *Config) Validate() error {
 	}
 
 	for _, path := range c.WatchWebPaths {
-		if !strings.HasPrefix(path, "/") {
+		if !filepath.IsAbs(path) {
 			return fmt.Errorf("config: watch_web_paths entry %q must be absolute", path)
 		}
 	}
@@ -146,7 +152,7 @@ func (c *Config) Validate() error {
 		if source.Kind != KindLinuxSyslog && source.Kind != KindWebAccess {
 			return fmt.Errorf("config: unknown source kind %q", source.Kind)
 		}
-		if !strings.HasPrefix(source.Path, "/") {
+		if !filepath.IsAbs(source.Path) {
 			return fmt.Errorf("config: source path %q must be absolute", source.Path)
 		}
 	}

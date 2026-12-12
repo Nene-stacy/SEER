@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -58,13 +57,6 @@ type FileWatcher struct {
 }
 
 func NewFileWatcher() *FileWatcher { return &FileWatcher{cache: map[string]hashEntry{}} }
-
-func ownerName(info fs.FileInfo) string {
-	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-		return userName(int(stat.Uid))
-	}
-	return ""
-}
 
 func hashFile(path string) (string, error) {
 	file, err := os.Open(path)

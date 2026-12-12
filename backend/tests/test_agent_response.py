@@ -404,3 +404,242 @@ def test_undo_endpoint_is_scoped_to_the_organization(env):
     assert client.post(f"/api/v1/responses/{response.id}/undo", headers=admin("a")).status_code == 200
     assert a.poll()[0]["payload"]["action"] == "unblock_ip"
     a.db.close()
+
+
+# ---------------------------------------------------------
+# Windows devices
+# ---------------------------------------------------------
+
+
+def windows_heartbeat(world):
+    body = {"version": "0.4.0", "hostname": "FINANCE-PC", "os": "Windows 11 Pro", "response": {"ready": True}}
+    assert world.client.post("/api/v1/agent/heartbeat", headers=world.headers, json=body).status_code == 200
+    world.db.expire_all()
+
+
+def test_windows_sign_out_needs_no_linux_session_list(world):
+    """Windows has no utmp; the agent finds the user's sessions itself."""
+    windows_heartbeat(world)
+
+    response = world.request("agent_end_session")
+    assert response.parameters["user"] == "alice"
+    assert response.parameters["tty"] == "" and response.parameters["pid"] == 0
+
+    world.approve_and_run(response)
+    payload = world.poll()[0]["payload"]
+    assert payload["action"] == "end_session"
+    assert payload["args"] == {"user": "alice", "tty": "", "pid": 0}
+
+
+def test_windows_sign_out_can_name_one_session_and_refuses_junk(world):
+    windows_heartbeat(world)
+
+    assert world.request("agent_end_session", tty="3").parameters["tty"] == "3"
+
+    with pytest.raises(HTTPException):
+        world.request("agent_end_session", tty="1 & shutdown /s")
+
+
+def test_windows_builtin_accounts_are_never_locked(world):
+    windows_heartbeat(world)
+
+    for builtin in ("Administrator", "guest", "DefaultAccount"):
+        with pytest.raises(HTTPException) as error:
+            world.request("agent_lock_account", user=builtin)
+        assert "built-in" in error.value.detail
+
+
+def test_windows_block_is_signed_like_any_other(world):
+    windows_heartbeat(world)
+
+    world.approve_and_run(world.request("agent_block_ip"))
+    payload = world.poll()[0]["payload"]
+    assert payload["action"] == "block_ip" and payload["args"]["ip"] == ATTACKER
+
+
+# ---- endpoint actions: ending malware, quarantine, persistence, isolation ------
+
+MALWARE_SHA = "a" * 64
+C2 = "185.220.101.4"
+
+
+def alert_from(world, data, event_type="network_connection", rule="malware:known_hash", **event_fields):
+    """An alert raised from an agent record, the way the pipeline stores it."""
+
+    event = Event(
+        tenant_id=world.tenant, timestamp=now(), source="agent", event_type=event_type, severity=5,
+        data_source_id=world.source.id, raw_data={"type": event_type, "data": data}, **event_fields,
+    )
+    world.db.add(event)
+    world.db.flush()
+    alert = Alert(
+        tenant_id=world.tenant, event_id=event.id, alert_type="detection", source="agent",
+        rule_name=rule, title="x", description="x", severity=5, status="OPEN", detected_at=now(),
+    )
+    world.db.add(alert)
+    world.db.commit()
+    world.alert = alert.id
+    return alert
+
+
+def test_kill_names_the_program_by_fingerprint_and_ends_its_copies(world):
+    alert_from(world, {"pid": 4242, "exe": r"C:\Users\Public\svc.exe", "sha256": MALWARE_SHA.upper(),
+                       "remote_ip": C2}, destination_ip=C2, process_id="4242")
+
+    response = world.request("agent_kill_process")
+    assert response.parameters["pid"] == 4242
+    assert response.parameters["sha256"] == MALWARE_SHA
+    assert response.parameters["all_instances"] is True
+
+    world.approve_and_run(response)
+    payload = world.poll()[0]["payload"]
+    assert payload["action"] == "kill_process"
+    assert payload["args"] == {"pid": 4242, "sha256": MALWARE_SHA, "path": r"C:\Users\Public\svc.exe", "all_instances": True}
+
+
+def test_kill_without_a_way_to_name_the_program_is_refused(world):
+    alert_from(world, {"pid": 4242})
+    with pytest.raises(HTTPException) as error:
+        world.request("agent_kill_process")
+    assert "cannot prove" in error.value.detail
+
+    alert_from(world, {"exe": "/tmp/x"})
+    with pytest.raises(HTTPException):
+        world.request("agent_kill_process")
+
+
+def test_kill_reads_sysmon_process_events(world):
+    alert_from(world, {}, event_type="process_creation", rule="credential_dumping_tool", process_id="77")
+    event = world.db.get(Event, world.db.get(Alert, world.alert).event_id)
+    event.raw_data = {"winlog": {"event_data": {
+        "ProcessId": "77", "Image": r"C:\Temp\m.exe", "Hashes": f"MD5=00,SHA256={MALWARE_SHA.upper()}",
+    }}}
+    world.db.commit()
+
+    response = world.request("agent_kill_process")
+    assert response.parameters["pid"] == 77 and response.parameters["sha256"] == MALWARE_SHA
+
+
+def test_quarantine_needs_the_file_and_its_fingerprint(world):
+    alert_from(world, {"category": "registry_autorun", "path": r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run\x",
+                       "target": r"C:\Users\Public\x.exe", "sha256": MALWARE_SHA, "platform": "windows"},
+               event_type="persistence_change", rule="persistence:autorun_from_abused_folder")
+
+    response = world.request("agent_quarantine_file")
+    # For an autorun the file to move is the program it starts.
+    assert response.parameters["path"] == r"C:\Users\Public\x.exe" and response.parameters["sha256"] == MALWARE_SHA
+
+    alert_from(world, {"exe": "/tmp/x"})
+    with pytest.raises(HTTPException) as error:
+        world.request("agent_quarantine_file")
+    assert "fingerprint" in error.value.detail
+
+
+def test_quarantine_and_removal_can_be_undone_with_the_helper_s_backup(world):
+    alert_from(world, {"category": "registry_autorun", "path": r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run\x",
+                       "target": r"C:\Users\Public\x.exe", "sha256": MALWARE_SHA, "platform": "windows"},
+               event_type="persistence_change", rule="persistence:autorun_from_abused_folder")
+    windows_heartbeat(world)
+
+    for action, reverse, argument in (
+        ("agent_quarantine_file", "restore_file", "quarantine_id"),
+        ("agent_remove_persistence", "restore_persistence", "backup_id"),
+    ):
+        response = world.approve_and_run(world.request(action))
+        original = world.poll()[0]
+        world.report(original["id"])
+
+        world.db.expire_all()
+        agent_commands.undo_response(world.db, world.db.get(ResponseAction, response.id), world.approver)
+        undo = world.poll()[0]
+        assert undo["payload"]["action"] == reverse
+        assert undo["payload"]["args"] == {argument: original["id"]}
+        world.report(undo["id"])
+
+
+def test_an_ended_program_cannot_be_undone(world):
+    alert_from(world, {"pid": 4242, "sha256": MALWARE_SHA})
+    response = world.approve_and_run(world.request("agent_kill_process"))
+    world.report(world.poll()[0]["id"])
+
+    world.db.expire_all()
+    with pytest.raises(HTTPException) as error:
+        agent_commands.undo_response(world.db, world.db.get(ResponseAction, response.id), None)
+    assert "cannot be restarted" in error.value.detail
+
+
+def test_windows_persistence_removal_sends_the_sensor_s_own_description(world):
+    windows_heartbeat(world)
+    alert_from(world, {"category": "scheduled_task", "path": r"\Updater", "change": "added", "platform": "windows"},
+               event_type="persistence_change", rule="persistence:new_autorun")
+
+    world.approve_and_run(world.request("agent_remove_persistence"))
+    payload = world.poll()[0]["payload"]
+    assert payload["action"] == "remove_persistence"
+    assert payload["args"] == {"category": "scheduled_task", "path": r"\Updater"}
+
+
+def test_removed_or_unremovable_persistence_is_refused(world):
+    windows_heartbeat(world)
+    alert_from(world, {"category": "scheduled_task", "path": r"\Updater", "change": "removed", "platform": "windows"},
+               event_type="persistence_change")
+    with pytest.raises(HTTPException):
+        world.request("agent_remove_persistence")
+
+    alert_from(world, {"category": "hosts", "path": r"C:\Windows\System32\drivers\etc\hosts", "platform": "windows"},
+               event_type="file_integrity_change")
+    with pytest.raises(HTTPException):
+        world.request("agent_remove_persistence")
+
+
+def test_linux_moves_only_files_that_belong_wholly_to_the_attacker(world):
+    alert_from(world, {"category": "cron", "path": "/etc/cron.d/miner", "change": "added"},
+               event_type="persistence_change", rule="persistence:suspicious_job")
+    assert world.request("agent_remove_persistence").parameters["category"] == "file"
+
+    alert_from(world, {"category": "cron", "path": "/etc/crontab", "change": "modified"},
+               event_type="persistence_change", rule="persistence:suspicious_job")
+    with pytest.raises(HTTPException) as error:
+        world.request("agent_remove_persistence")
+    assert "by hand" in error.value.detail
+
+
+def test_isolation_always_needs_a_person(world):
+    from app.services.playbooks import validate_steps
+
+    response = world.request("agent_isolate_host")
+    assert response.status == "PENDING_APPROVAL"
+    assert response.parameters["duration_seconds"] == agent_commands.DEFAULT_ISOLATE_SECONDS
+
+    with pytest.raises(ValueError):
+        validate_steps([{"action": "agent_isolate_host", "auto_execute": True}])
+
+    world.approve_and_run(response)
+    payload = world.poll()[0]["payload"]
+    assert payload["action"] == "isolate_host" and payload["args"] == {"duration_seconds": 4 * 3600}
+
+
+def test_isolation_can_be_released_from_seer(world):
+    response = world.approve_and_run(world.request("agent_isolate_host"))
+    world.report(world.poll()[0]["id"])
+
+    world.db.expire_all()
+    agent_commands.undo_response(world.db, world.db.get(ResponseAction, response.id), None)
+    release = world.poll()[0]["payload"]
+    assert release["action"] == "release_host" and release["args"] == {}
+
+
+def test_block_on_an_outbound_alert_blocks_the_address_called(world):
+    """Regression: the block read only the source address, so a reverse
+    shell or malware calling home could not be blocked at all."""
+
+    alert_from(world, {"pid": 1, "remote_ip": C2}, rule="endpoint:reverse_shell",
+               source_ip="10.0.0.5", destination_ip=C2)
+    assert world.request("agent_block_ip").parameters["ip"] == C2
+
+
+def test_new_commands_carry_only_their_own_arguments(world):
+    with pytest.raises(HTTPException):
+        agent_commands.validate_args("kill_process", {"pid": 1, "command": "rm -rf /"})
+    with pytest.raises(HTTPException):
+        agent_commands.validate_args("release_host", {"ip": "1.2.3.4"})

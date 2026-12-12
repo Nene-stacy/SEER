@@ -49,9 +49,13 @@ from app.services.integration_credentials import verify_integration_credential
 router = APIRouter(prefix="/api/v1/agent", tags=["SEER Agent"])
 
 # What an agent is allowed to send.
-AGENT_SOURCE_TYPES = ("linux_syslog", "web_access", "agent_telemetry")
+AGENT_SOURCE_TYPES = ("linux_syslog", "web_access", "agent_telemetry", "windows")
 
 # Log lines arrive as {"log", "id"}; observations as {"id", "type", "time", "data"}.
+# Windows events arrive as {"log": "<the event as a JSON object>", "id"}.
+
+# SEER's limit for one record (pipeline.MAX_RECORD_BYTES).
+MAX_WINDOWS_EVENT_BYTES = 64 * 1024
 
 MAX_TELEMETRY_BYTES = 8192
 
@@ -60,7 +64,7 @@ MAX_INVENTORY_BODY_BYTES = 8 * 1024 * 1024
 MAX_PACKAGES = 40_000
 HEARTBEAT_INTERVAL_SECONDS = 30
 
-TARGETS = ("linux-amd64", "linux-arm64")
+TARGETS = ("linux-amd64", "linux-arm64", "windows-amd64", "windows-arm64")
 
 AGENT_DIR = Path(
     os.getenv("SEER_AGENT_DIR", str(Path(__file__).resolve().parents[2] / "agent"))
@@ -303,6 +307,25 @@ async def command_result(
 # ---------------------------------------------------------
 
 
+def _clean_windows_event(record) -> dict | None:
+    """The Windows agent sends each event as a JSON object in "log"."""
+
+    if not (
+        isinstance(record, dict)
+        and isinstance(record.get("log"), str)
+        and isinstance(record.get("id"), str)
+        and len(record["log"]) <= MAX_WINDOWS_EVENT_BYTES
+    ):
+        return None
+
+    try:
+        event = json.loads(record["log"])
+    except ValueError:
+        return None
+
+    return event if isinstance(event, dict) else None
+
+
 def _clean_observation(record) -> dict | None:
     """Accept only well-formed observations of a known type, of bounded size."""
 
@@ -403,6 +426,14 @@ async def agent_ingest(
                     else:
                         clean_records.append(cleaned)
 
+                elif source_type == "windows":
+                    cleaned = _clean_windows_event(record)
+
+                    if cleaned is None:
+                        summary["rejected"] += 1
+                    else:
+                        clean_records.append(cleaned)
+
                 elif (
                     isinstance(record, dict)
                     and isinstance(record.get("log"), str)
@@ -454,6 +485,34 @@ async def agent_ingest(
 class Package(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     version: str = Field(max_length=120)
+    # Windows: who published it, which tells "Google Chrome" from a lookalike.
+    publisher: str | None = Field(default=None, max_length=200)
+
+
+class Hotfix(BaseModel):
+    id: str = Field(max_length=40)
+    installed_on: str | None = Field(default=None, max_length=20)
+
+
+class Posture(BaseModel):
+    """How a Windows machine is set up. Unknown facts stay None."""
+
+    defender_realtime: bool | None = None
+    defender_antivirus: bool | None = None
+    defender_signature_age_days: int | None = Field(default=None, ge=0, le=100000)
+    defender_tamper_protection: bool | None = None
+    firewall_profiles_off: list[str] = Field(default_factory=list, max_length=5)
+    smb1_enabled: bool | None = None
+    rdp_enabled: bool | None = None
+    rdp_nla: bool | None = None
+    uac_enabled: bool | None = None
+    guest_enabled: bool | None = None
+    autologon_password: bool | None = None
+    wdigest_plaintext: bool | None = None
+    lsa_protection: bool | None = None
+    llmnr_enabled: bool | None = None
+    bitlocker_system_drive: bool | None = None
+    local_admins: list[str] = Field(default_factory=list, max_length=200)
 
 
 class Inventory(BaseModel):
@@ -461,6 +520,11 @@ class Inventory(BaseModel):
     os_id: str | None = Field(default=None, max_length=50)
     os_version: str | None = Field(default=None, max_length=50)
     os_name: str | None = Field(default=None, max_length=200)
+    # Windows: these were dropped before, so the update and build checks
+    # never saw the data they need.
+    os_build: str | None = Field(default=None, max_length=30)
+    hotfixes: list[Hotfix] = Field(default_factory=list, max_length=5000)
+    posture: Posture | None = None
     packages: list[Package] = Field(max_length=MAX_PACKAGES)
 
 
@@ -479,7 +543,13 @@ async def agent_inventory(
     try:
         inventory = Inventory.model_validate(data)
     except ValueError as error:
-        raise HTTPException(422, f"Invalid inventory: {str(error)[:300]}")
+        # A malformed posture report must not cost the software list too.
+        if not (isinstance(data, dict) and "posture" in data):
+            raise HTTPException(422, f"Invalid inventory: {str(error)[:300]}")
+        try:
+            inventory = Inventory.model_validate({k: v for k, v in data.items() if k != "posture"})
+        except ValueError as error:
+            raise HTTPException(422, f"Invalid inventory: {str(error)[:300]}")
 
     def work():
         device.inventory = inventory.model_dump()
@@ -537,15 +607,30 @@ def install_script():
     )
 
 
+@router.get("/install.ps1", response_class=PlainTextResponse)
+def install_script_windows():
+    """The Windows installer for the SEER agent service. No secrets inside."""
+
+    path = AGENT_DIR / "install.ps1"
+
+    if not path.is_file():
+        raise HTTPException(404, "Windows installer not found on this server.")
+
+    return PlainTextResponse(
+        path.read_text(encoding="utf-8"),
+        media_type="text/plain",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/windows-inventory.ps1", response_class=PlainTextResponse)
 def windows_inventory_script():
     """
-    The Windows software inventory collector.
+    The stand-alone Windows software inventory script.
 
-    The agent itself is a Linux program: it tails files and enforces
-    containment through iptables. Windows machines send their logs with
-    Fluent Bit and their software inventory with this, which is what lets
-    SEER assess their vulnerabilities as well as their events.
+    Superseded by the Windows agent (install.ps1), which sends inventory
+    itself along with events and response. Kept for machines set up with
+    Fluent Bit before the Windows agent existed.
     """
 
     path = AGENT_DIR / "windows-inventory.ps1"
@@ -575,9 +660,11 @@ def download_checksum(target: str):
 def download_agent(target: str):
     path = _target_file(target)
 
+    suffix = ".exe" if target.startswith("windows-") else ""
+
     return FileResponse(
         path,
         media_type="application/octet-stream",
-        filename=f"seer-agent-{target}",
+        filename=f"seer-agent-{target}{suffix}",
         headers={"Cache-Control": "no-store"},
     )

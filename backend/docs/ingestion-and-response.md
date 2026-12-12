@@ -356,7 +356,7 @@ against the delivery and detection carries on.
 ### The AI's part
 
 **Every** alert is read once by the local Ollama model (`OLLAMA_MODEL`,
-default `qwen3:0.6b`) and the reading is stored on the alert, so the
+default `qwen2.5:7b-instruct`) and the reading is stored on the alert, so the
 dashboard, the email and the text message all say the same thing. It
 gives a summary, an assessment with a confidence, and suggested steps.
 
@@ -428,10 +428,13 @@ every token issued before, which happens when:
 works on Docker Desktop; on a Linux server that name does not resolve.
 
 ```bash
-# SEER runs the model itself, nothing to install on the host:
+# SEER runs the model itself, nothing to install on the host.
+# The ollama-pull service downloads the model automatically on first
+# start, so this one command is all that is needed:
 #   .env: OLLAMA_BASE_URL=http://ollama:11434
 docker compose --profile ai up -d
-docker compose exec ollama ollama pull qwen3:0.6b
+# (optional) swap the model later without editing .env:
+docker compose exec ollama ollama pull qwen2.5:7b-instruct
 ```
 
 Ollama is not published on any port: it has no authentication, so only

@@ -1,25 +1,113 @@
 # SEER agent
 
-A small program (Go, standard library only) installed on a Linux server. It:
+A small program (Go, standard library only) installed on the machines SEER
+protects, **Linux servers and Windows machines alike**. One codebase, built
+for both. On Linux it:
 
 - reads the server's authentication log and any Nginx / Apache access logs,
 - sends the lines to SEER with its own device key,
 - sends a heartbeat every 30 seconds (the proof that the agent is alive),
 - reports the installed software (dpkg or rpm) every 6 hours,
-- watches the network (see below).
+- watches the network and the server's accounts and startup jobs (see below).
 
-It never runs commands sent by the server and it never blocks anything yet.
-It runs as its own unprivileged user under a hardened systemd unit.
+On Windows it reads the Event Log instead; see [Windows](#windows).
+
+It runs as its own unprivileged user under a hardened systemd unit. It only
+acts on the machine if response is installed and switched on (see
+[Automated response](#automated-response-optional)), and then only on
+commands signed by SEER.
 
     cd backend/agent
     go vet ./... && go test -race ./...
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o seer-agent .
+    GOOS=windows GOARCH=amd64 go vet . && GOOS=windows go build -o seer-agent.exe .
 
-The Docker build compiles linux/amd64 and linux/arm64 programs and the SEER
-server hands them out at `/api/v1/agent/download/<target>` together with
-`/api/v1/agent/install.sh`.
+The Docker build compiles Linux and Windows programs for amd64 and arm64, and
+the SEER server hands them out at `/api/v1/agent/download/<target>`
+(`linux-amd64`, `linux-arm64`, `windows-amd64`, `windows-arm64`) together
+with `/api/v1/agent/install.sh` and `/api/v1/agent/install.ps1`.
 
-## Network watching
+## Windows
+
+The Windows agent works like Wazuh's: one service that collects events,
+reports inventory and, if enabled, carries out response.
+
+**What it reads.** The Windows Event Log, through Windows' own API: Security
+(logons, failed logons, process creation, new accounts, group changes,
+services, scheduled tasks, log clearing), System (new services, log
+clearing), PowerShell (script blocks: the code that actually ran, after any
+`-EncodedCommand` is decoded), Windows Defender (malware found, removal
+failed, protection switched off, exclusions added) and Sysmon, if it is
+installed. Only the event IDs SEER's detections use are sent, so a busy
+server does not flood SEER. It resumes exactly where SEER last confirmed
+receipt, so a restart or an outage neither loses nor repeats events, and it
+notices a log being cleared. `event_channels` in the config replaces the
+default channels; `from_beginning` sends existing history on first start.
+
+**No Sysmon needed.** SEER's checks for malicious PowerShell, credential
+dumping, ransomware behaviour and living-off-the-land tools read Security
+event 4688 (process created) and PowerShell 4104 as well as Sysmon. The
+installer switches on the auditing that produces them.
+
+**Install** (elevated PowerShell; save `install.ps1` from
+`https://SEER/api/v1/agent/install.ps1` first):
+
+    powershell -ExecutionPolicy Bypass -File .\install.ps1 `
+        -ServerUrl https://seer.yourcompany.com -Key <device key> -Response
+
+`-Response` enables response, `-Protect "10.0.0.0/8,203.0.113.5"` lists
+addresses never to block, `-CAFile root.crt` trusts SEER's own certificate
+authority, `-NoAuditPolicy` leaves Windows auditing alone, `-Uninstall`
+removes everything (lifting SEER's blocks and locks first). The installer
+checks the download's SHA-256, keeps the device key in `C:\ProgramData\SEER`
+(SYSTEM and Administrators only), installs the "SEER Agent" service with
+restart-on-failure, and ends with a connection check. Logs go to
+`C:\ProgramData\SEER\logs\agent.log`.
+
+**Response on Windows.** The same three actions and the same safety rules
+as Linux:
+
+- *block an IP*: two Windows Firewall rules of SEER's own
+  (`SEER-BLOCK-<ip>` in, `SEER-BLOCK-OUT-<ip>` out). SEER refuses to report a
+  block when every firewall profile is off, because the rule would do nothing.
+- *lock an account*: `net user <name> /active:no`, for local accounts only.
+  Built-in accounts (RID below 1000: Administrator, Guest, ...) and protected
+  users are never locked, and unlocking restores the account's previous
+  state, so SEER never switches on an account an administrator turned off.
+  Domain accounts are managed in Active Directory, not by the agent.
+- *sign a user out*: the agent reads the user's sessions from Windows at the
+  moment it acts (`query user`) and signs out only those.
+
+Windows has no unprivileged/root split to mirror, because reading the
+Security log already requires LocalSystem, so the helper runs inside the
+service, as Wazuh's does. What keeps it safe is unchanged: every command must
+carry SEER's signature for this device and organization, expire within
+minutes, run only once, and pass the protected-target checks, and blocks and
+locks undo themselves when their time is up.
+
+**Standalone: no Sysmon, no Wazuh.** Beyond the Event Log, the agent watches
+for itself what those tools would otherwise provide:
+
+| What | Replaces | How |
+|---|---|---|
+| Network watch | Sysmon event 3 | which program (path, command line, account, SHA-256) talks to whom, new listening ports, the gateway's hardware address (ARP spoofing). Windows' own connection tables, every 10 seconds. |
+| Persistence watch | Sysmon 11/12/13, Wazuh FIM, Autoruns | Run/RunOnce keys (machine and every signed-in user), Winlogon, AppInit_DLLs, Image File Execution Options hijacks, BootExecute, services, scheduled tasks, Startup folders, executables in `Users\Public` and `PerfLogs`, the hosts file. Every minute, against a saved baseline, so a change made while the agent was stopped is still caught. |
+| Malware fingerprints | Wazuh + VirusTotal | the SHA-256 of every new autorun, task, service, Startup item, dropped executable and network-using program is checked against your own list (`SEER_MALWARE_HASHES`) and, with a free abuse.ch key (`SEER_ABUSECH_AUTH_KEY`), MalwareBazaar. Only fingerprints leave the server. |
+| Security posture | Wazuh SCA | Defender off or out of date, firewall off, SMBv1, Remote Desktop without NLA, UAC off, Guest enabled, saved autologon password, WDigest plain-text passwords, LSA protection, LLMNR, BitLocker. Reported every 6 hours with the inventory; each weak setting is a finding on the Vulnerabilities page with the fix, and closes itself once fixed. |
+
+Detections are graded so a company without a security team is not buried:
+a program installed the normal way (Program Files, Windows) is recorded
+without an alert, while the same autorun pointing into Temp or Public, a
+Windows tool attackers abuse calling the internet, or a known-malware
+fingerprint is.
+
+**Limits.** Auditing set by a domain Group Policy overrides what the
+installer turns on. Only signed-in users' registry autoruns are visible
+(a user who is not signed in has no loaded registry hive). Short-lived
+network connections that open and close between two 10-second looks are
+missed; Sysmon, where installed, still adds those and image-load events.
+
+## Network watching (Linux)
 
 Every 10 seconds the agent reads the kernel's own tables (`/proc/net/*`)
 and reports facts only; SEER's server decides what is suspicious:
@@ -37,7 +125,7 @@ they leave the server.
 
 Set `"network_monitoring": false` in the config to switch network watching off.
 
-## Activity and persistence watching
+## Activity and persistence watching (Linux)
 
 The agent also reports (facts only; SEER's server decides what is suspicious):
 
@@ -81,10 +169,25 @@ no local blocking yet.
 
 ## Automated response (optional)
 
-Install with `SEER_RESPONSE=1` and SEER can act on the server, not only watch it.
-It can do exactly five things: block an IP address, lift that block, lock a user
-account, unlock it, and end a login session. There is no way to send SEER's agent
-a shell command.
+Install with `SEER_RESPONSE=1` (on Windows the response helper is part of the
+service) and SEER can act on the machine, not only watch it. The list of things
+it can do is fixed, and each change has an opposite that SEER can send to undo it:
+
+| Action | Undo | What it does |
+|---|---|---|
+| Block an address | Unblock | Firewall rule in both directions, for a set time |
+| Lock an account | Unlock | Disables sign-in, for a set time |
+| End a session | (none) | Signs a user out / ends a login |
+| End a program | (none) | Ends **only** the program from the alert: the agent checks its SHA-256 fingerprint (or path) right before acting, so a reused process ID never ends the wrong program. With a fingerprint, every running copy is ended. Windows' own processes and security software are always refused. |
+| Quarantine a file | Restore | Moves the file into a folder only SYSTEM/root can open, after checking its fingerprint still matches. Windows' folder (except Temp), `/usr`, `/boot` and system files are refused. |
+| Remove persistence | Restore | Deletes a Run-key value (Winlogon, AppInit and BootExecute values are reset to the Windows default instead), disables a service, deletes a scheduled task after saving its definition, or quarantines a Startup item, cron file, systemd unit or web shell. Windows' own tasks and essential services are refused. |
+| Isolate the machine | Release | Cuts it off from everything except SEER, its DNS servers and its gateway, using Windows Firewall, iptables or nftables rules of SEER's own. Always needs approval, lifts itself after the set time (4 hours by default). |
+
+There is no way to send SEER's agent a shell command.
+
+SEER's built-in playbooks decide which of these run when. Blocking, ending a
+known-malicious program and quarantining its file run by themselves;
+removing autoruns, locking accounts and isolation wait for one click.
 
 ### How it is kept safe
 
@@ -118,8 +221,16 @@ a shell command.
 
 ### If something goes wrong
 
-`sudo seer-agent responder-reset` removes every block and unlocks every account
-SEER locked. It works without contacting SEER. Uninstalling runs it first.
+`sudo seer-agent responder-reset` (on Windows, `seer-agent.exe responder-reset`
+as administrator) removes every block, unlocks every account SEER locked and
+lifts isolation. It works without contacting SEER. Uninstalling runs it first.
+Quarantined files and removed autoruns are deliberately left out (putting
+malware back is not what a kill switch is for); restore them one by one from
+SEER's Response page.
+
+Linux machines installed before this version need the install command run
+again, so the response helper's service may reach the folders malware is found
+in (`/tmp`, `/home`, `/var/www`, ...).
 
 ### What was tested for real
 

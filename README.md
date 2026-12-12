@@ -93,6 +93,22 @@ docker compose up -d --build
 
 Open `https://<SEER_SITE_ADDRESS>`. Full steps — including creating the first administrator and optional components — are in [docs/02-install.md](docs/02-install.md).
 
+### AI features (optional)
+
+SEER can read every Medium-and-above alert and explain, in plain language, what it probably is and what to do — using a **local** model, so alert data never leaves your server. To run it, bring the stack up with the `ai` profile:
+
+```bash
+docker compose --profile ai up -d --build
+```
+
+This starts a bundled Ollama and **downloads the model automatically on first start** (`qwen2.5:7b-instruct` by default, ~4.7 GB) — no manual pull. Anyone who clones SEER gets the AI feature with this one command; the model lives in a Docker volume, so later starts are instant. The 7B model gives noticeably deeper analysis than a tiny model and needs roughly **16 GB of RAM** on a CPU-only host, or any modern GPU.
+
+- **No AI:** a plain `docker compose up -d --build` runs everything except the model; the AI panels simply show as unavailable. Set `AI_ENABLED=false` to hide them.
+- **Smaller box:** set `OLLAMA_MODEL=qwen2.5:3b-instruct` (or `qwen3:0.6b`) in `.env` for lower memory use, at some cost to analysis quality.
+- **GPU box or shared Ollama:** point `OLLAMA_BASE_URL` at an Ollama running on the host or another machine and drop the `--profile ai`.
+
+Ollama is never exposed outside the stack — only SEER's API talks to it.
+
 ## Architecture
 
 ```

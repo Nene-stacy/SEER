@@ -41,18 +41,6 @@ const (
 	chainOut = "SEER-BLOCK-OUT"
 )
 
-// detectFirewall prefers iptables (also the compatibility layer on
-// nftables systems) and falls back to nft.
-func detectFirewall(run Runner) (Firewall, error) {
-	if _, err := exec.LookPath("iptables"); err == nil {
-		return &iptablesFirewall{run: run}, nil
-	}
-	if _, err := exec.LookPath("nft"); err == nil {
-		return &nftFirewall{run: run}, nil
-	}
-	return nil, fmt.Errorf("no firewall tool found (install iptables or nftables)")
-}
-
 // ---- iptables -------------------------------------------------------
 
 // iptablesFirewall keeps all of SEER's rules in two chains of its own
@@ -136,7 +124,9 @@ func (f *iptablesFirewall) Unblock(ip net.IP) error {
 // the local kill switch and the uninstaller use.
 func (f *iptablesFirewall) Reset() error {
 	for _, tool := range []string{"iptables", "ip6tables"} {
-		for _, chain := range []struct{ name, parent string }{{chainIn, "INPUT"}, {chainOut, "OUTPUT"}} {
+		for _, chain := range []struct{ name, parent string }{
+			{chainIn, "INPUT"}, {chainOut, "OUTPUT"}, {chainIsolateIn, "INPUT"}, {chainIsolateOut, "OUTPUT"},
+		} {
 			for range 5 {
 				if _, err := f.run.Run(tool, "-w", "-D", chain.parent, "-j", chain.name); err != nil {
 					break
@@ -243,5 +233,6 @@ func (f *nftFirewall) Unblock(ip net.IP) error {
 
 func (f *nftFirewall) Reset() error {
 	_, _ = f.run.Run("nft", "delete", "table", "inet", "seer")
+	_, _ = f.run.Run("nft", "delete", "table", "inet", nftIsolateTable)
 	return nil
 }

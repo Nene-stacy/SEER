@@ -102,11 +102,19 @@ def run_playbook_checks() -> None:
     give up on steps whose approval never came.
     """
 
+    from app.services.playbook_library import install_everywhere
     from app.services.playbooks import expire_stalled_runs, run_due_verifications
 
     db = SessionLocal()
 
     try:
+        # A new organization (or a SEER upgrade with new library playbooks)
+        # gets SEER's built-in playbooks within a minute, switched on.
+        added = install_everywhere(db)
+
+        if added:
+            logger.info("Installed %d built-in playbook(s)", added)
+
         for run in run_due_verifications(db):
             logger.info("Playbook run %d finished as %s", run.id, run.status)
 

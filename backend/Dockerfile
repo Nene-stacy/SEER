@@ -4,15 +4,18 @@
 # with CGO off, so the output is static and carries no system dependencies.
 FROM golang:1.24-alpine AS agent-build
 
-# install.sh downloads the binary matching the target machine's architecture,
-# so dropping one here means the agent cannot install on that kind of machine.
+# install.sh and install.ps1 download the binary matching the target machine's
+# system and architecture, so dropping one here means the agent cannot install
+# on that kind of machine. The same source builds the Linux and Windows agents.
 ARG AGENT_ARCHES="amd64 arm64"
 
 WORKDIR /src
 COPY agent/ ./
 RUN for arch in ${AGENT_ARCHES}; do \
          CGO_ENABLED=0 GOOS=linux GOARCH=$arch \
-         go build -trimpath -ldflags="-s -w" -o /dist/seer-agent-linux-$arch . ; \
+         go build -trimpath -ldflags="-s -w" -o /dist/seer-agent-linux-$arch . && \
+         CGO_ENABLED=0 GOOS=windows GOARCH=$arch \
+         go build -trimpath -ldflags="-s -w" -o /dist/seer-agent-windows-$arch . ; \
        done
 
 FROM python:3.14-slim
@@ -44,16 +47,30 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends openssh-client sshpass \
     && rm -rf /var/lib/apt/lists/*
 
+# JavaScript-rendering crawler for single-page apps (optional). Playwright and
+# a headless Chromium let SEER see links, forms and API calls that only appear
+# after a page's JavaScript runs. Both steps are NON-FATAL: if they fail (no
+# network, unsupported platform), the image still builds and SEER falls back to
+# the plain HTML crawl — JavaScript sites just won't be rendered. Separate
+# layers keep them from invalidating the cached dependency layers above.
+RUN python -m pip install --no-cache-dir playwright==1.65.2 || \
+    echo "playwright not installed; JS crawling disabled"
+RUN (apt-get update \
+     && apt-get install -y --no-install-recommends chromium \
+     && rm -rf /var/lib/apt/lists/*) \
+    || echo "chromium not installed; JS crawling disabled"
+
 # Copy only application files and database migrations.
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./alembic.ini
 COPY create_admin.py ./create_admin.py
 
-# The agent installer and the programs it downloads from this server.
+# The agent installers and the programs they download from this server.
 COPY agent/install.sh ./agent/install.sh
-# Windows machines have no SEER agent -- it is a Linux program -- so they
-# send their software inventory with this instead.
+COPY agent/install.ps1 ./agent/install.ps1
+# The older stand-alone Windows inventory script, for machines set up with
+# Fluent Bit before the Windows agent existed.
 COPY agent/windows-inventory.ps1 ./agent/windows-inventory.ps1
 COPY --from=agent-build /dist ./agent/dist
 

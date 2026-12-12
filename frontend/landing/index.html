@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SEER — Virtual Security Operations Centre</title>
+<meta name="claude:search" content="Landing page for SEER, a self-hosted, open-source (MIT) virtual security team for companies without a security team. Top navigation with Home, About, Contributing and Contact plus a Sign in button, a hero headed 'Your virtual security team', a Watch / Respond / Find section, an about section covering SEER's goal and core services, a contributing section for developers, and a contact section with GitHub and email. Dark security-product theme, Space Grotesk and Manrope fonts, laurel-and-radar logo.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Ccircle cx='24' cy='24' r='17' fill='none' stroke='%2371c1eb' stroke-width='4'/%3E%3Cline x1='24' y1='24' x2='37' y2='13' stroke='%2371c1eb' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='24' cy='24' r='4.5' fill='%2371c1eb'/%3E%3Ccircle cx='33' cy='15' r='3.5' fill='%2339bd87'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+/* Design: dark security-product landing page. Space Grotesk headings, Manrope body, cyan accent on deep navy, laurel+radar logo. Compact type scale. */
+:root{--bg:#0d141c;--panel:#111b25;--panel2:#141f29;--line:#20313e;--raised:#1a2a37;--txt:#c9d4de;--hi:#f1f5f9;--mut:#7e909f;--mut2:#5a6a78;--cyan:#71c1eb;--cyan2:#65a8d0;--green:#39bd87;--amber:#e49a60;--radius:14px;--max:1120px;--head:"Space Grotesk",sans-serif}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:"Manrope",system-ui,-apple-system,sans-serif;font-size:15px;line-height:1.6;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+h1,h2,h3{font-family:var(--head);color:var(--hi);line-height:1.15;margin:0 0 .4em;font-weight:600;letter-spacing:-.015em}
+p{margin:0 0 1em}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 24px}
+.btn{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:14px;padding:11px 20px;border-radius:9px;border:1px solid transparent;cursor:pointer;transition:transform .15s,background .15s,border-color .15s}
+.btn-primary{background:var(--cyan);color:#07121b}
+.btn-primary:hover{background:#8ccef0;transform:translateY(-1px)}
+.btn-ghost{border-color:var(--line);color:var(--hi)}
+.btn-ghost:hover{border-color:var(--cyan);color:var(--cyan)}
+.reveal{opacity:0;transform:translateY(20px);transition:opacity .7s ease,transform .7s ease}
+.reveal.in{opacity:1;transform:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.reveal{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+
+<style>
+.nav{position:sticky;top:0;z-index:50;background:rgba(13,20,28,.8);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.nav .wrap{display:flex;align-items:center;justify-content:space-between;height:66px}
+.brand{display:flex;align-items:center;gap:9px;font-family:var(--head);font-weight:700;font-size:20px;color:var(--hi);letter-spacing:.06em}
+.nav-links{display:flex;align-items:center;gap:26px}
+.nav-links a{color:var(--mut);font-weight:500;font-size:14px;transition:color .15s}
+.nav-links a:hover{color:var(--hi)}
+.nav-cta{display:flex;align-items:center;gap:12px}
+.menu-btn{display:none;background:none;border:0;cursor:pointer;padding:8px}
+@media(max-width:860px){
+  .nav-links{position:absolute;top:66px;left:0;right:0;flex-direction:column;align-items:stretch;gap:0;background:var(--panel);border-bottom:1px solid var(--line);max-height:0;overflow:hidden;transition:max-height .3s ease}
+  .nav-links.open{max-height:320px}
+  .nav-links a{padding:15px 24px;border-top:1px solid var(--line)}
+  .nav-cta .btn-ghost{display:none}
+  .menu-btn{display:block}
+}
+</style>
+<header class="nav">
+  <div class="wrap">
+    <a class="brand" href="#home" aria-label="SEER home">
+      <svg width="32" height="32" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+        <path d="M24 43C10 40 8 18 22.5 8" stroke="#71c1eb" stroke-width="2" stroke-linecap="round"/>
+        <path d="M24 43C38 40 40 18 25.5 8" stroke="#71c1eb" stroke-width="2" stroke-linecap="round"/>
+        <path d="M13 32q-5 1-7 5M15 22q-5-1-7-5M20 13q-4-2-5-6" stroke="#71c1eb" stroke-width="1.6" stroke-linecap="round" opacity=".7"/>
+        <path d="M35 32q5 1 7 5M33 22q5-1 7-5M28 13q4-2 5-6" stroke="#71c1eb" stroke-width="1.6" stroke-linecap="round" opacity=".7"/>
+        <circle cx="24" cy="27" r="6" stroke="#71c1eb" stroke-width="1.6"/>
+        <line x1="24" y1="27" x2="28.5" y2="22.5" stroke="#71c1eb" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="24" cy="27" r="1.8" fill="#71c1eb"/>
+        <circle cx="28.5" cy="22.5" r="1.6" fill="#39bd87"/>
+      </svg>
+      SEER
+    </a>
+    <nav class="nav-links" id="navlinks">
+      <a href="#home">Home</a>
+      <a href="#about">About</a>
+      <a href="#contributing">Contributing</a>
+      <a href="#contact">Contact</a>
+    </nav>
+    <div class="nav-cta">
+      <a class="btn btn-ghost" href="https://github.com/Nene-stacy/sentinel-siem">GitHub</a>
+      <a class="btn btn-primary" href="/login">Sign in</a>
+      <button class="menu-btn" id="menuBtn" aria-label="Menu" aria-expanded="false">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#f1f5f9" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<style>
+.hero{position:relative;overflow:hidden;padding:90px 0 78px;text-align:center}
+.hero::before{content:"";position:absolute;top:-180px;left:50%;transform:translateX(-50%);width:720px;height:500px;background:radial-gradient(ellipse at center,rgba(113,193,235,.16),transparent 68%);pointer-events:none}
+.hero .tag{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;color:var(--cyan);background:rgba(113,193,235,.1);border:1px solid rgba(113,193,235,.28);padding:6px 14px;border-radius:999px;margin-bottom:24px;letter-spacing:.02em}
+.hero h1{font-size:clamp(32px,5.4vw,54px);max-width:15ch;margin-inline:auto;font-weight:700}
+.hero p.sub{font-size:clamp(16px,2.1vw,19px);color:var(--mut);max-width:58ch;margin:18px auto 32px;font-family:"Manrope"}
+.hero .cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.hero .note{margin-top:20px;font-size:13px;color:var(--mut2)}
+</style>
+<section class="hero" id="home">
+  <div class="wrap reveal">
+    <span class="tag">● Self-hosted · Open source</span>
+    <h1>Your virtual security team.</h1>
+    <p class="sub">SEER watches your systems for attacks, responds safely, and hunts for vulnerabilities across your apps, servers and networks — then tells you, in plain language, exactly what to fix. Built for companies without a security team.</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="/login">Sign in</a>
+      <a class="btn btn-ghost" href="#about">Learn more</a>
+    </div>
+    <p class="note">Free and open source. Your logs and scan results never leave your infrastructure.</p>
+  </div>
+</section>
+
+<style>
+.pillars{padding:30px 0 76px}
+.pillars .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:28px}
+.card .ic{width:46px;height:46px;border-radius:11px;display:grid;place-items:center;margin-bottom:16px}
+.card h3{font-size:19px}
+.card p{color:var(--mut);font-size:14px;margin:0}
+.ic-watch{background:rgba(113,193,235,.12)}
+.ic-respond{background:rgba(57,189,135,.12)}
+.ic-find{background:rgba(228,154,96,.12)}
+@media(max-width:860px){.pillars .grid{grid-template-columns:1fr}}
+</style>
+<section class="pillars">
+  <div class="wrap">
+    <div class="grid">
+      <div class="card reveal">
+        <div class="ic ic-watch"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="#71c1eb" stroke-width="2"><path d="M22 12s-4-7-10-7-10 7-10 7 4 7 10 7 10-7 10-7z"/><circle cx="12" cy="12" r="3"/></svg></div>
+        <h3>Watch</h3>
+        <p>Collects logs from your servers, laptops, firewalls and the SEER agent, and detects real attacks — brute force, malicious PowerShell, credential theft, port scans — grouping related alerts into one incident.</p>
+      </div>
+      <div class="card reveal">
+        <div class="ic ic-respond"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="#39bd87" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h7l-1 8 10-12h-7l1-8z"/></svg></div>
+        <h3>Respond</h3>
+        <p>Investigates and enriches each alert, and — with your approval — contains the threat: block an IP, lock an account, end a session. Every action is limited, reversible and fully audited.</p>
+      </div>
+      <div class="card reveal">
+        <div class="ic ic-find"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="#e49a60" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></div>
+        <h3>Find</h3>
+        <p>Scans your websites, APIs, servers and source code on its own, confirms real vulnerabilities before attackers do, and ranks each one by what matters to your organization — with a clear fix.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+.about{padding:76px 0;border-top:1px solid var(--line);background:var(--panel2)}
+.about .head{max-width:720px;margin:0 auto 46px;text-align:center}
+.about .eyebrow{color:var(--cyan);font-weight:600;font-size:13px;letter-spacing:.09em;text-transform:uppercase;margin-bottom:12px;font-family:var(--head)}
+.about h2{font-size:clamp(25px,3.4vw,36px)}
+.about .goal{color:var(--mut);font-size:16px;margin:0}
+.about .svctitle{text-align:center;font-family:var(--head);color:var(--hi);font-size:13px;letter-spacing:.09em;text-transform:uppercase;font-weight:600;margin:0 0 24px}
+.about .svc{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.svc .item{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:22px}
+.svc .item .ic{color:var(--cyan);margin-bottom:12px}
+.svc .item h4{margin:0 0 6px;font-family:var(--head);color:var(--hi);font-size:16px;font-weight:600}
+.svc .item p{margin:0;color:var(--mut);font-size:13.5px;line-height:1.55}
+@media(max-width:860px){.about .svc{grid-template-columns:1fr 1fr}}
+@media(max-width:560px){.about .svc{grid-template-columns:1fr}}
+</style>
+<section class="about" id="about">
+  <div class="wrap">
+    <div class="head reveal">
+      <div class="eyebrow">About SEER</div>
+      <h2>One tool with the protection of a whole security team.</h2>
+      <p class="goal">SEER's goal is to put real, continuous security within reach of the organizations that can't staff or afford a security team. It automates the work of analysts and commercial scanners — watching, defending and testing your systems around the clock — and explains everything it finds in plain language, so a small team can act with confidence and ship without fear.</p>
+    </div>
+    <p class="svctitle">Core services</p>
+    <div class="svc">
+      <div class="item reveal">
+        <div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M3.69 8.51A10 10 0 1 0 21 12"/><path d="M15.66 7.1A6 6 0 1 0 8.56 16.8"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/></svg></div>
+        <h4>Threat monitoring</h4>
+        <p>Collects and correlates logs from your hosts, network and apps, and detects attacks in real time — a built-in SIEM.</p>
+      </div>
+      <div class="item reveal">
+        <div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9z"/></svg></div>
+        <h4>Automated response</h4>
+        <p>Investigates alerts and contains threats with your approval — block an IP, lock an account, end a session — every action reversible and audited.</p>
+      </div>
+      <div class="item reveal">
+        <div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 2 1.88 1.88"/><path d="M14.12 3.88 16 2"/><path d="M9 7.13v-1a3 3 0 1 1 6 0v1"/><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6"/><path d="M12 20v-9"/><path d="M6.53 9C4.6 8.8 3 7.1 3 5"/><path d="M6 13H2"/><path d="M3 21c0-2.1 1.7-3.9 3.8-4"/><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4"/><path d="M22 13h-4"/><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4"/></svg></div>
+        <h4>Vulnerability scanning</h4>
+        <p>Actively tests web apps, APIs and networks for real, confirmed vulnerabilities, mapped to the OWASP Top 10.</p>
+      </div>
+      <div class="item reveal">
+        <div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></svg></div>
+        <h4>Code &amp; dependency scanning</h4>
+        <p>Static analysis of your source, hard-coded secret detection, and checks for vulnerable dependencies.</p>
+      </div>
+      <div class="item reveal">
+        <div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 17.4A2 2 0 0 0 2 18.8V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.2a2 2 0 0 0 1.4-.6l.8-.8a6.5 6.5 0 1 0-4-4z"/><circle cx="16.5" cy="7.5" r=".6" fill="currentColor"/></svg></div>
+        <h4>Credentialed scanning</h4>
+        <p>Logs in to apps and reads hosts over SSH to find the weaknesses an outside scan can't see.</p>
+      </div>
+      <div class="item reveal">
+        <div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/></svg></div>
+        <h4>Self-hosted &amp; multi-tenant</h4>
+        <p>Runs on your own infrastructure and isolates teams or clients — your data never leaves your control.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+.contrib{padding:76px 0;border-top:1px solid var(--line)}
+.contrib .head{text-align:center;max-width:660px;margin:0 auto 42px}
+.contrib .head h2{font-size:clamp(25px,3.4vw,36px)}
+.contrib .head p{color:var(--mut);font-size:16px}
+.contrib .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;align-items:start}
+.ccard{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:26px}
+.ccard .ic{color:var(--cyan);margin-bottom:13px}
+.ccard h3{font-size:18px}
+.ccard p{color:var(--mut);font-size:14px;margin-bottom:11px}
+.ccard ul{margin:0;padding-left:17px;color:var(--mut);font-size:13.5px}
+.ccard li{margin-bottom:7px}
+.ccard pre{background:#0a1118;border:1px solid var(--line);border-radius:10px;padding:13px;overflow-x:auto;margin:0 0 4px;font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:12.5px;color:var(--cyan2);line-height:1.7}
+.ccard a.more{color:var(--cyan);font-weight:600;font-size:14px}
+@media(max-width:860px){.contrib .grid{grid-template-columns:1fr}}
+</style>
+<section class="contrib" id="contributing">
+  <div class="wrap">
+    <div class="head reveal">
+      <h2>Contributing to SEER</h2>
+      <p>SEER is built in the open and contributions are welcome — detection rules, scanner coverage, docs, fixes. Here's what you need to get started.</p>
+    </div>
+    <div class="grid">
+      <div class="ccard reveal">
+        <div class="ic"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 7v6l9 4 9-4V7"/><path d="M12 11v10"/></svg></div>
+        <h3>How it's built</h3>
+        <p>A single repository, two services and the docs:</p>
+        <ul>
+          <li><b>backend/</b> — Python, FastAPI, SQLAlchemy. Detection, scanning and the API. Tests in <b>backend/tests</b>.</li>
+          <li><b>frontend/</b> — React 19, Vite, TypeScript.</li>
+          <li><b>docs/</b> — install, configuration and the security model.</li>
+        </ul>
+      </div>
+      <div class="ccard reveal">
+        <div class="ic"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 9l-4 3 4 3"/><path d="M16 9l4 3-4 3"/><path d="M13 5l-2 14"/></svg></div>
+        <h3>Set up locally</h3>
+        <p>Run the backend tests and build the frontend:</p>
+        <pre>cd backend
+pip install -r requirements.txt
+pytest
+
+cd ../frontend
+npm ci
+npx vite build</pre>
+      </div>
+      <div class="ccard reveal">
+        <div class="ic"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg></div>
+        <h3>Ground rules</h3>
+        <ul>
+          <li>Open an issue to discuss a change, then send a pull request <b>with tests</b> for anything new.</li>
+          <li>Keep detection content specific and well-sourced.</li>
+          <li><b>Never add code that exploits</b> — SEER confirms vulnerabilities, it does not attack.</li>
+          <li>Report security issues in SEER <b>privately</b>, not in a public issue.</li>
+        </ul>
+        <a class="more" href="https://github.com/Nene-stacy/sentinel-siem/blob/main/CONTRIBUTING.md">Read CONTRIBUTING.md →</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+.contact{padding:80px 0;border-top:1px solid var(--line);background:var(--panel2)}
+.contact .inner{max-width:680px;margin:0 auto;text-align:center}
+.contact .eyebrow{color:var(--cyan);font-weight:600;font-size:13px;letter-spacing:.09em;text-transform:uppercase;margin-bottom:12px;font-family:var(--head)}
+.contact h2{font-size:clamp(25px,3.4vw,36px)}
+.contact p{color:var(--mut);font-size:16px}
+.contact .rows{display:flex;flex-direction:column;gap:12px;max-width:460px;margin:32px auto 0}
+.contact .row{display:flex;align-items:center;gap:14px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:15px 20px;text-align:left;transition:border-color .2s}
+.contact .row:hover{border-color:var(--cyan)}
+.contact .row .ic{color:var(--cyan);flex:0 0 auto}
+.contact .row .lbl{font-size:12.5px;color:var(--mut2)}
+.contact .row .val{color:var(--hi);font-weight:600;font-size:15px;word-break:break-all;font-family:var(--head)}
+</style>
+<section class="contact" id="contact">
+  <div class="wrap">
+    <div class="inner reveal">
+      <div class="eyebrow">Get in touch</div>
+      <h2>Questions or contributions?</h2>
+      <p>Open an issue or pull request on GitHub, or email us directly — we're always happy to help.</p>
+      <div class="rows">
+        <a class="row" href="https://github.com/Nene-stacy/sentinel-siem">
+          <span class="ic"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.9a3.4 3.4 0 0 0-.9-2.6c3-.3 6.2-1.5 6.2-6.7A5.2 5.2 0 0 0 20 4.8 4.9 4.9 0 0 0 19.9 1S18.7.6 16 2.5a13.4 13.4 0 0 0-7 0C6.3.6 5.1 1 5.1 1A4.9 4.9 0 0 0 5 4.8a5.2 5.2 0 0 0-1.4 3.6c0 5.2 3.2 6.4 6.2 6.7a3.4 3.4 0 0 0-.9 2.6V22"/></svg></span>
+          <span><span class="lbl">GitHub</span><br><span class="val">github.com/Nene-stacy/sentinel-siem</span></span>
+        </a>
+        <a class="row" href="mailto:cyb3rp3t001@gmail.com">
+          <span class="ic"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M3 6l9 7 9-7"/></svg></span>
+          <span><span class="lbl">Email</span><br><span class="val">cyb3rp3t001@gmail.com</span></span>
+        </a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+.ctaband{padding:72px 0}
+.ctaband .box{background:linear-gradient(135deg,#132231,#0f1a24);border:1px solid var(--line);border-radius:20px;padding:52px 32px;text-align:center;position:relative;overflow:hidden}
+.ctaband .box::before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse at 50% -20%,rgba(113,193,235,.16),transparent 60%)}
+.ctaband h2{font-size:clamp(24px,3.6vw,34px);position:relative}
+.ctaband p{color:var(--mut);max-width:50ch;margin:12px auto 26px;position:relative;font-size:16px}
+.ctaband .cta{position:relative;display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+</style>
+<section class="ctaband">
+  <div class="wrap">
+    <div class="box reveal">
+      <h2>Ship with confidence.</h2>
+      <p>Give your systems the protection of a security team — without hiring one. Deploy SEER on your own infrastructure in minutes.</p>
+      <div class="cta">
+        <a class="btn btn-primary" href="/login">Sign in</a>
+        <a class="btn btn-ghost" href="https://github.com/Nene-stacy/sentinel-siem">Get started on GitHub</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+.footer{border-top:1px solid var(--line);padding:30px 0;background:var(--panel);text-align:center}
+.footer .legal{color:var(--mut2);font-size:12.5px}
+</style>
+<footer class="footer">
+  <div class="wrap">
+    <div class="legal">© <span id="yr">2026</span> SEER · MIT Licensed · Watch · Respond · Find</div>
+  </div>
+</footer>
+
+<script>
+var mb=document.getElementById('menuBtn'),nl=document.getElementById('navlinks');
+mb.addEventListener('click',function(){var o=nl.classList.toggle('open');mb.setAttribute('aria-expanded',o)});
+nl.querySelectorAll('a').forEach(function(a){a.addEventListener('click',function(){nl.classList.remove('open');mb.setAttribute('aria-expanded',false)})});
+document.getElementById('yr').textContent=new Date().getFullYear();
+var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{threshold:.12});
+document.querySelectorAll('.reveal').forEach(function(el){io.observe(el)});
+</script>
+</body>
+</html>

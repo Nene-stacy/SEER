@@ -201,13 +201,16 @@ Restart=always
 RestartSec=5
 StateDirectory=seer-responder
 StateDirectoryMode=0700
-# Only what it needs: change firewall rules, change accounts, end sessions.
+# Only what it needs: change firewall rules, change accounts, end sessions
+# and malicious programs (fingerprinting them needs CAP_SYS_PTRACE), and
+# move malware into quarantine from the folders where it is found. The
+# system's own programs (/usr, /boot) stay read-only; /tmp is the real one,
+# because that is where malware usually sits.
 NoNewPrivileges=yes
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_KILL CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_KILL CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE
 ProtectSystem=strict
-ReadWritePaths=/etc /var/lib/seer-responder /run
-ProtectHome=yes
-PrivateTmp=yes
+ReadWritePaths=/etc /var/lib/seer-responder /run /tmp /var/tmp /dev/shm /home -/root -/opt -/srv -/var/www -/usr/local
+ProtectHome=no
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 LockPersonality=yes

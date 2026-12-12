@@ -863,3 +863,110 @@ def test_the_actions_endpoint_says_which_can_run_unattended(env):
     by_name = {item["name"]: item for item in actions}
     assert by_name["agent_block_ip"]["can_run_unattended"] is True
     assert by_name["isolate_host"]["can_run_unattended"] is False
+
+
+# ---- steps actually run ---------------------------------------------------
+
+def test_a_step_that_needs_no_decision_is_carried_out(env):
+    """
+    Regression: a step allowed to run by itself used to be created as
+    APPROVED and then left there, so a playbook never did anything unless
+    someone pressed "execute" on every step.
+    """
+
+    _, _, Session = env
+    session = Session()
+    make_playbook(session, steps=[{"action": "create_incident"}], verify_minutes=0)
+    alert = make_alert(session)
+
+    runs = pb.start_playbooks_for_alert(session, alert)
+
+    response = session.query(ResponseAction).one()
+    assert response.status == "SUCCEEDED"
+    assert response.incident_id is not None
+
+    run = session.get(PlaybookRun, runs[0].id)
+    assert run.status == "STOPPED"
+    assert run.step_results[0]["status"] == "SUCCEEDED"
+
+
+def test_steps_run_one_after_another_by_themselves(env):
+    _, _, Session = env
+    session = Session()
+    make_playbook(
+        session,
+        steps=[{"action": "create_incident"}, {"action": "create_incident"}],
+        verify_minutes=10,
+    )
+    alert = make_alert(session)
+
+    runs = pb.start_playbooks_for_alert(session, alert)
+    run = session.get(PlaybookRun, runs[0].id)
+
+    assert [entry["status"] for entry in run.step_results] == ["SUCCEEDED", "SUCCEEDED"]
+    assert run.status == "VERIFYING"
+
+
+def test_approving_a_step_carries_it_out_and_the_run_continues(env):
+    """
+    Regression: approving a playbook step used to end the run as FAILED,
+    because the approval itself was treated as the step's final result.
+    """
+
+    from app.services.response_management import decide_response_request
+    from app.services.soar.action_registry import ACTION_DEFINITIONS, ActionDefinition
+
+    _, _, Session = env
+    session = Session()
+
+    # create_incident made to need approval, so the step waits for a person.
+    original = ACTION_DEFINITIONS["create_incident"]
+    ACTION_DEFINITIONS["create_incident"] = ActionDefinition(
+        name="create_incident", description=original.description,
+        category=original.category, requires_approval=True,
+    )
+
+    try:
+        make_playbook(session, steps=[{"action": "create_incident"}], verify_minutes=0)
+        alert = make_alert(session)
+        runs = pb.start_playbooks_for_alert(session, alert)
+
+        run = session.get(PlaybookRun, runs[0].id)
+        assert run.status == "WAITING_APPROVAL"
+
+        response = session.query(ResponseAction).one()
+        admin = session.query(User).filter(User.email == "org_admin@a.test").one()
+
+        decided = decide_response_request(session, 1, response.id, admin.id, "APPROVED")
+    finally:
+        ACTION_DEFINITIONS["create_incident"] = original
+
+    assert decided.status == "SUCCEEDED"
+    session.refresh(run)
+    assert run.status == "STOPPED"
+
+
+def test_an_approval_alone_is_not_the_end_of_a_step(env):
+    _, _, Session = env
+    session = Session()
+    playbook = make_playbook(session, steps=[{"action": "create_incident"}])
+    alert = make_alert(session)
+    run = PlaybookRun(
+        tenant_id=1, playbook_id=playbook.id, alert_id=alert.id,
+        status="WAITING_APPROVAL", step_index=0, step_results=[],
+    )
+    session.add(run)
+    session.flush()
+
+    response = ResponseAction(
+        tenant_id=1, alert_id=alert.id, action_name="create_incident", source="AUTOMATED",
+        status="APPROVED", parameters={"playbook_run_id": run.id, "playbook_step": 0},
+    )
+    session.add(response)
+    session.commit()
+
+    pb.on_response_finished(session, response)
+
+    session.refresh(run)
+    assert run.status == "WAITING_APPROVAL"
+    assert run.step_index == 0

@@ -17,8 +17,10 @@ Record shape:
 """
 
 import ipaddress
+import re
 from typing import Any
 
+from app.services import malware_hashes
 from app.services.ingestion.base import (
     NormalizedEvent,
     Signal,
@@ -48,6 +50,38 @@ INTERPRETERS = {"python", "python2", "python3", "perl", "ruby", "php", "node", "
 # Ports that are normal for a server to listen on or call out to.
 COMMON_OUTBOUND_PORTS = {53, 80, 123, 443, 465, 587, 993, 995, 8080, 8443}
 
+# --- Windows ----------------------------------------------------------------
+#
+# The Windows agent reports the same facts (program, account, destination),
+# so these rules are what Sysmon event 3 plus a detection ruleset would give.
+# They are tuned for a company with no security team: an alert has to mean
+# something, so ordinary software that happens to use the network never
+# raises one.
+
+# Folders where legitimate software essentially never runs from.
+WINDOWS_ABUSED_DIRS = re.compile(r"\\(users\\public|\$recycle\.bin|perflogs)\\", re.I)
+# Temp: attackers drop payloads here, but so do installers that unpack
+# themselves and download the rest, so a Temp program calling out is only
+# worth a look, not an emergency.
+WINDOWS_TEMP_DIRS = re.compile(r"\\(appdata\\local\\temp|windows\\temp)\\", re.I)
+
+WINDOWS_SHELLS = {"cmd.exe"}
+WINDOWS_POWERSHELL = {"powershell.exe", "pwsh.exe", "powershell_ise.exe"}
+
+# Trusted Windows programs attackers use to run their code ("living off the
+# land"). They have no ordinary reason to talk to the internet themselves.
+WINDOWS_LOLBINS = {
+    "mshta.exe", "rundll32.exe", "regsvr32.exe", "wscript.exe", "cscript.exe",
+    "certutil.exe", "msbuild.exe", "installutil.exe", "regasm.exe", "regsvcs.exe",
+    "cmstp.exe", "odbcconf.exe", "msxsl.exe", "hh.exe", "forfiles.exe",
+}
+
+SUSPICIOUS_POWERSHELL = re.compile(
+    r"\s-(e|en|enc|encodedcommand)\s|-w(indowstyle)?\s+hidden|\biex\b|invoke-expression|"
+    r"downloadstring|downloadfile|net\.webclient|frombase64string",
+    re.I,
+)
+
 
 def _is_public(address: str | None) -> bool:
     try:
@@ -68,6 +102,10 @@ def _process_label(data: dict) -> str:
 
 def _from_temp(exe: str | None) -> bool:
     return bool(exe) and exe.startswith(TEMP_PREFIXES)
+
+
+def _windows_abused(exe: str | None) -> bool:
+    return bool(exe) and bool(WINDOWS_ABUSED_DIRS.search(exe))
 
 
 def _process_name(data: dict) -> str:
@@ -100,6 +138,19 @@ class AgentTelemetryAdapter:
         }[kind]
 
         event = handler(data)
+
+        if kind in ("network_connection", "listening_port_opened") and data.get("sha256"):
+            match = malware_hashes.lookup(data.get("sha256"))
+            if match is not None:
+                program = clean(data.get("exe")) or _process_label(data)
+                doing = (
+                    f"connected out to {data.get('remote_ip')}:{data.get('remote_port')}"
+                    if kind == "network_connection"
+                    else f"is listening on port {data.get('port')}"
+                )
+                event.severity = 5
+                event.signal = malware_hashes.signal_for(match, f"{program} {doing}")
+
         event.timestamp = parse_timestamp(record.get("time"))
         event.external_id = clean(record.get("id"))
         event.source = "agent"
@@ -141,8 +192,9 @@ class AgentTelemetryAdapter:
         )
 
         name = _process_name(data)
+        windows_bind = name in WINDOWS_SHELLS or name in WINDOWS_POWERSHELL or _windows_abused(exe)
 
-        if _from_temp(exe) or name in SHELLS or name in NETWORK_TOOLS:
+        if _from_temp(exe) or name in SHELLS or name in NETWORK_TOOLS or windows_bind:
             event.severity = 4
             event.signal = Signal(
                 rule="endpoint:suspicious_listener",
@@ -213,7 +265,42 @@ class AgentTelemetryAdapter:
         elif name in INTERPRETERS and port not in COMMON_OUTBOUND_PORTS:
             event.severity = 3
 
+        else:
+            self._windows_connection(event, data, name, exe, cmdline, process, remote, port)
+
         return event
+
+    @staticmethod
+    def _windows_connection(event, data, name, exe, cmdline, process, remote, port):
+        """Windows programs that should not be talking to the internet."""
+
+        def flag(rule, title, severity, techniques):
+            event.severity = severity
+            event.signal = Signal(rule=rule, title=title, severity=severity, mitre_techniques=techniques)
+
+        where = f"{remote}:{port}"
+
+        if name in WINDOWS_SHELLS:
+            # cmd.exe does no networking of its own; owning a connection
+            # means its input and output are wired to a remote machine.
+            flag("endpoint:reverse_shell", f"Possible reverse shell: {process} connected out to {where}",
+                 5, ["T1059.003", "T1571"])
+        elif name in WINDOWS_LOLBINS:
+            flag("endpoint:lolbin_network", f"{process} (a Windows tool attackers abuse) connected out to {where}",
+                 4, ["T1218", "T1105"])
+        elif name in WINDOWS_POWERSHELL:
+            if SUSPICIOUS_POWERSHELL.search(cmdline):
+                flag("endpoint:powershell_network", f"Hidden or encoded PowerShell connected out to {where}",
+                     4, ["T1059.001", "T1105"])
+            else:
+                flag("endpoint:powershell_network", f"PowerShell connected out to {where}",
+                     3, ["T1059.001"])
+        elif _windows_abused(exe):
+            flag("endpoint:temp_program_network", f"Program running from {exe} connected out to {where}",
+                 4, ["T1105", "T1071"])
+        elif exe and WINDOWS_TEMP_DIRS.search(exe):
+            flag("endpoint:temp_program_network", f"Program running from a Temp folder ({exe}) connected out to {where}",
+                 3, ["T1105", "T1071"])
 
     def _gateway(self, data: dict) -> NormalizedEvent:
         gateway = clean(data.get("gateway_ip")) or "unknown"

@@ -111,6 +111,48 @@ ACTION_DEFINITIONS = {
         destructive=True,
         auto_executable=True,
     ),
+    # Ending a program cannot be undone, but it is limited to the exact
+    # program from the alert: the agent refuses unless the process still
+    # runs the same file (same SHA-256 fingerprint or path), and never ends
+    # Windows' or Linux's own processes or security software. That makes it
+    # safe to run unattended against a known-malware fingerprint or a
+    # reverse shell, which is what an organization without a security team
+    # needs most.
+    "agent_kill_process": ActionDefinition(
+        name="agent_kill_process",
+        description="End a malicious program on a machine running the SEER agent (only the exact program from the alert).",
+        category="containment",
+        requires_approval=True,
+        destructive=True,
+        auto_executable=True,
+    ),
+    "agent_quarantine_file": ActionDefinition(
+        name="agent_quarantine_file",
+        description="Move a malicious file into a locked quarantine folder on a machine running the SEER agent. Can be restored.",
+        category="containment",
+        requires_approval=True,
+        destructive=True,
+        auto_executable=True,
+    ),
+    "agent_remove_persistence": ActionDefinition(
+        name="agent_remove_persistence",
+        description="Remove an autorun, scheduled task, service or planted file, keeping a backup so it can be restored.",
+        category="remediation",
+        requires_approval=True,
+        destructive=True,
+        auto_executable=True,
+    ),
+    # Cutting a machine off the network stops work on it, so a person always
+    # decides. It lifts itself when its time runs out and keeps the machine
+    # in contact with SEER so it can be released early.
+    "agent_isolate_host": ActionDefinition(
+        name="agent_isolate_host",
+        description="Cut a machine running the SEER agent off from the network, except SEER, for a limited time.",
+        category="containment",
+        requires_approval=True,
+        destructive=True,
+        auto_executable=False,
+    ),
     "disable_account": ActionDefinition(
         name="disable_account",
         description="Disable an account through an authorized identity integration.",

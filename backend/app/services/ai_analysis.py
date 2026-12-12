@@ -1,5 +1,6 @@
 
 import json
+import logging
 import urllib.error
 import urllib.request
 
@@ -25,6 +26,9 @@ from app.schemas.ai import (
 from app.services.audit import record_audit
 
 
+logger = logging.getLogger(__name__)
+
+
 def _limited_text(value, limit=1000):
     """Convert a value to safe, bounded text for the AI request."""
 
@@ -33,6 +37,37 @@ def _limited_text(value, limit=1000):
 
     text = str(value)
     return text[:limit]
+
+
+def _categorize(alert: Alert) -> str:
+    """Bucket an alert into one of the response's categories from its type,
+    rule and source. Deterministic — the category is a property of the alert,
+    not something the model is asked to guess."""
+
+    text = " ".join(
+        str(part or "").lower()
+        for part in (alert.alert_type, alert.rule_name, alert.source)
+    )
+
+    def has(*words: str) -> bool:
+        return any(word in text for word in words)
+
+    if has("malware", "ransom", "trojan", "virus", "mimikatz", "lsass",
+           "powershell", "persistence", "dumping", "payload", "exploit",
+           "c2", "beacon", "shellcode", "rootkit"):
+        return "malware"
+    if has("login", "logon", "auth", "kerberos", "password", "credential",
+           "lockout", "brute", "mfa", "session"):
+        return "authentication"
+    if has("port_scan", "portscan", "scan", "network", "firewall",
+           "connection", "traffic", "ids", "ips", "ddos", "exfil"):
+        return "network"
+    if has("process", "registry", "file", "sysmon", "endpoint", "host",
+           "agent", "service", "startup", "driver", "autorun"):
+        return "endpoint"
+    if has("compliance", "policy", "audit", "baseline", "config"):
+        return "compliance"
+    return "other"
 
 
 def _build_alert_context(db: Session, alert: Alert) -> dict:
@@ -192,7 +227,30 @@ Who you are writing for:
 14. It is more useful to say "this can be ignored, because X" than to
     list steps that are not worth taking.
 
-Return only the requested structured JSON response.
+Output format:
+
+Return ONLY a single JSON object, no prose before or after, with exactly
+these keys:
+
+{
+  "summary": "<one clear paragraph, 10-2000 chars>",
+  "assessment": "<one of: benign, suspicious, likely_malicious, malicious, inconclusive>",
+  "confidence": <number between 0 and 1>,
+  "severity_assessment": <integer 1-5>,
+  "evidence": ["<short factual observation>", ...],
+  "recommended_actions": [
+    {
+      "action_type": "<one of: investigate, enrich, notify, collect_forensics, isolate_host, block_ip, disable_account, no_action, other>",
+      "description": "<what to do>",
+      "rationale": "<why>",
+      "risk_level": "<one of: low, medium, high, critical>"
+    }
+  ],
+  "limitations": ["<what is uncertain or missing>", ...]
+}
+
+Keep "evidence", "recommended_actions" and "limitations" short (at most a
+handful of items each). Use an empty list [] when a section does not apply.
 """
 
     guidance = SEVERITY_GUIDANCE.get(int(severity or 0))
@@ -210,7 +268,13 @@ Return only the requested structured JSON response.
     payload = {
         "model": OLLAMA_MODEL,
         "stream": False,
-        "format": AIAnalysisResult.model_json_schema(),
+        # Lightweight JSON mode, NOT a full JSON-schema grammar. Schema-
+        # constrained decoding is many times slower on CPU (it builds a
+        # grammar from the whole Pydantic schema and checks it every token),
+        # which made analyses take minutes and time out. "json" just forces
+        # valid JSON; the exact field shape is specified in the system prompt
+        # and still validated by Pydantic on the way back.
+        "format": "json",
         "messages": [
             {
                 "role": "system",
@@ -223,6 +287,9 @@ Return only the requested structured JSON response.
         ],
         "options": {
             "temperature": 0.1,
+            # Bound the work so a single alert can't run away on CPU.
+            "num_predict": 800,
+            "num_ctx": 4096,
         },
     }
 
@@ -245,12 +312,30 @@ Return only the requested structured JSON response.
             )
 
     except urllib.error.HTTPError as exc:
+        # Ollama answered but rejected the request. The body carries the real
+        # reason (most often the model is not pulled yet, or it ran out of
+        # memory loading), so log it to help diagnosis — without leaking it
+        # into the API response the operator sees.
+        try:
+            body = exc.read().decode("utf-8", "replace")[:500]
+        except Exception:  # noqa: BLE001 - diagnostics must never mask the 502
+            body = "<unreadable>"
+        logger.warning(
+            "Ollama returned HTTP %s for model %r at %s: %s",
+            exc.code,
+            OLLAMA_MODEL,
+            OLLAMA_BASE_URL,
+            body,
+        )
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="The local AI service returned an HTTP error.",
         ) from exc
 
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        logger.warning(
+            "Could not reach Ollama at %s: %s", OLLAMA_BASE_URL, exc
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="SEER could not reach the local AI service.",
@@ -323,6 +408,7 @@ def analyze_alert(
 
     return AIAlertAnalysisResponse(
         alert_id=alert.id,
+        alert_category=_categorize(alert),
         model=OLLAMA_MODEL,
         analyzed_at=analyzed_at,
         analysis=analysis,

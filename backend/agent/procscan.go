@@ -16,6 +16,12 @@ type ProcInfo struct {
 	Exe     string
 	Cmdline string
 	UID     int
+	// The owning account by name, when the platform gives it directly
+	// (Windows: "CORP\\bob"). Linux leaves it empty and uses UID.
+	User string
+	// The program file's SHA-256, when the platform computes it (Windows),
+	// so SEER can recognise known malware by its fingerprint.
+	SHA256 string
 }
 
 var (
@@ -172,6 +178,11 @@ var (
 
 // userName maps a numeric user ID to a name using /etc/passwd.
 func userName(uid int) string {
+	// A negative ID means "not known" (Windows sockets carry no user ID).
+	if uid < 0 {
+		return ""
+	}
+
 	userMu.Lock()
 	defer userMu.Unlock()
 
