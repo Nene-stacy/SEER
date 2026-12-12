@@ -30,6 +30,11 @@ os.environ.setdefault("SEER_TEMPLATE_MAX_SECONDS", "5")
 # Keep any active testing a test triggers quick and bounded.
 os.environ.setdefault("SEER_ACTIVE_MAX_SECONDS", "20")
 os.environ.setdefault("SEER_ACTIVE_MAX_REQUESTS", "500")
+os.environ.setdefault("SEER_JS_CRAWL", "false")
+# The test servers run on 127.0.0.1, which the SSRF guard blocks by default.
+# Tests are effectively a self-hosted internal scan, so opt in; the guard's
+# own tests force this back off to prove blocking works.
+os.environ.setdefault("SEER_SCAN_ALLOW_PRIVATE", "true")
 
 # The external engines are tested on their own by monkeypatching them
 # in. Everywhere else the native path is what is under test, so nmap

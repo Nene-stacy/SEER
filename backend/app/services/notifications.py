@@ -330,9 +330,15 @@ def send_approval_request(db: Session, response: ResponseAction) -> int:
             return 0
 
         word = severity_word(severity)
-        target = (response.parameters or {}).get("ip") or (
-            response.parameters or {}
-        ).get("user") or ""
+        parameters = response.parameters or {}
+        target = (
+            parameters.get("ip")
+            or parameters.get("user")
+            or parameters.get("path")
+            or (f"process {parameters['pid']}" if parameters.get("pid") else "")
+            or parameters.get("device")
+            or ""
+        )
         action = response.action_name.replace("_", " ")
         link = _link("/response-management")
 

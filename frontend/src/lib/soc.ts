@@ -186,16 +186,51 @@ export interface PlaybookStep {
   auto_execute: boolean;
 }
 
+export interface FrameworkRef {
+  id: string;
+  name: string;
+}
+
+/** What a playbook answers: MITRE ATT&CK tactics and techniques, OWASP Top 10 categories. */
+export interface Frameworks {
+  tactics: string[];
+  mitre: FrameworkRef[];
+  owasp: FrameworkRef[];
+}
+
 export interface Playbook {
   id: number;
   name: string;
   description: string;
   rule_name: string;
+  /** Extra rules ("persistence:*") and ATT&CK techniques ("T1547") it answers. */
+  match_rules?: string[];
+  match_techniques?: string[];
+  frameworks?: Frameworks;
+  /** Set for SEER's built-in playbooks. */
+  library_key?: string | null;
+  built_in?: boolean;
   minimum_severity: number;
   enabled: boolean;
   steps: PlaybookStep[];
   /** Minutes to watch the attacker afterwards. Zero skips the check. */
   verify_minutes: number;
+}
+
+export interface LibraryPlaybook {
+  key: string;
+  name: string;
+  description: string;
+  minimum_severity: number;
+  match_rules: string[];
+  match_techniques: string[];
+  frameworks: Frameworks;
+  steps: PlaybookStep[];
+  installed: boolean;
+  playbook_id: number | null;
+  enabled: boolean;
+  /** An administrator edited it. */
+  changed: boolean;
 }
 
 export interface PlaybookRun {
@@ -415,6 +450,11 @@ export const soc = {
     request<Playbook>(`/playbooks/${id}`, { method: "PUT", ...json(body) }),
   deletePlaybook: (id: number) =>
     request<void>(`/playbooks/${id}`, { method: "DELETE" }),
+  playbookLibrary: () => request<LibraryPlaybook[]>("/playbooks/library"),
+  addFromLibrary: (key: string) =>
+    request<Playbook>(`/playbooks/library/${encodeURIComponent(key)}`, { method: "POST" }),
+  restorePlaybookDefault: (id: number) =>
+    request<Playbook>(`/playbooks/${id}/restore-default`, { method: "POST" }),
 
   // Users
   users: () => request<UserSummary[]>("/users/"),

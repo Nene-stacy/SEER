@@ -60,8 +60,8 @@ func buildHeartbeat(status *Status) Heartbeat {
 	return Heartbeat{
 		Version:     version,
 		Hostname:    hostName(),
-		OS:          readOSRelease().Name,
-		Kernel:      readFirstField("/proc/sys/kernel/osrelease"),
+		OS:          hostOSName(),
+		Kernel:      hostKernel(),
 		Arch:        hostArch(),
 		Uptime:      hostUptimeSeconds(),
 		AgentUptime: int64(time.Since(startedAt).Seconds()),

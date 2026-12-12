@@ -41,6 +41,7 @@ MIN_DURATION = 60
 MAX_DURATION = 7 * 24 * 3600
 DEFAULT_BLOCK_SECONDS = 3600
 DEFAULT_LOCK_SECONDS = 24 * 3600
+DEFAULT_ISOLATE_SECONDS = 4 * 3600
 
 # Commands the agent's helper understands, and the arguments each takes.
 ACTIONS = {
@@ -49,9 +50,48 @@ ACTIONS = {
     "lock_account": {"user", "duration_seconds"},
     "unlock_account": {"user"},
     "end_session": {"user", "tty", "pid"},
+    "kill_process": {"pid", "sha256", "path", "all_instances"},
+    "quarantine_file": {"path", "sha256"},
+    "restore_file": {"quarantine_id"},
+    "remove_persistence": {"category", "path", "sha256"},
+    "restore_persistence": {"backup_id"},
+    "isolate_host": {"duration_seconds"},
+    "release_host": set(),
 }
 
-UNDO_OF = {"block_ip": "unblock_ip", "lock_account": "unlock_account"}
+# What reverses what. Ending a program has no opposite, so it is not here.
+UNDO_OF = {
+    "block_ip": "unblock_ip",
+    "lock_account": "unlock_account",
+    "quarantine_file": "restore_file",
+    "remove_persistence": "restore_persistence",
+    "isolate_host": "release_host",
+}
+
+# The response actions whose agent command can be undone from SEER.
+UNDOABLE_RESPONSES = {
+    "agent_block_ip", "agent_lock_account", "agent_quarantine_file",
+    "agent_remove_persistence", "agent_isolate_host",
+}
+
+
+def undo_arguments(command: AgentCommand) -> dict:
+    """The arguments of the command that reverses this one."""
+
+    args = (command.payload or {}).get("args") or {}
+    reverse = UNDO_OF[command.action]
+
+    if reverse == "unblock_ip":
+        return {"ip": args["ip"]}
+    if reverse == "unlock_account":
+        return {"user": args["user"]}
+    # The helper keeps its backups under the id of the command that made
+    # them, so that id is all it needs to put things back.
+    if reverse == "restore_file":
+        return {"quarantine_id": command.id}
+    if reverse == "restore_persistence":
+        return {"backup_id": command.id}
+    return {}
 
 
 def _signing_key() -> Ed25519PrivateKey:
@@ -481,10 +521,14 @@ def _finish_response(db, command, status, result=None, error=None):
 
 
 def undo_response(db: Session, response: ResponseAction, actor_id: int | None) -> AgentCommand:
-    """Queue the reverse of a completed block or lock."""
+    """Queue the reverse of a completed block, lock, quarantine, removal or isolation."""
 
-    if response.action_name not in ("agent_block_ip", "agent_lock_account"):
-        raise HTTPException(409, "Only blocks and account locks can be undone.")
+    if response.action_name not in UNDOABLE_RESPONSES:
+        raise HTTPException(
+            409,
+            "Only blocks, account locks, quarantined files, removed autoruns "
+            "and isolation can be undone. An ended program cannot be restarted from SEER.",
+        )
 
     original = (
         db.query(AgentCommand)
@@ -505,10 +549,7 @@ def undo_response(db: Session, response: ResponseAction, actor_id: int | None) -
     # The undo is a normal signed command like any other, so it passes the same
     # checks. It is only allowed to be the opposite of what was done.
     reverse = UNDO_OF[original.action]
-    args = original.payload["args"]
-    undo_args = {"ip": args["ip"]} if reverse == "unblock_ip" else {"user": args["user"]}
-
-    command = create_command(db, source, reverse, undo_args, undo_of=original.id)
+    command = create_command(db, source, reverse, undo_arguments(original), undo_of=original.id)
 
     record_audit(
         db=db, tenant_id=response.tenant_id, actor_user_id=actor_id,

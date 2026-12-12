@@ -17,8 +17,9 @@ func main() {
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "SEER agent %s\n\nUsage: seer-agent [-config file] [run|check|version]\n\n"+
 			"  run      collect logs and send them to SEER (default)\n"+
-			"  check    prove this server can reach SEER, then exit\n"+
-			"  responder        run the response helper (root; installed with SEER_RESPONSE=1)\n"+
+			"  check    prove this machine can reach SEER, then exit\n"+
+			"  service  started by Windows to run the SEER Agent service\n"+
+			"  responder        run the response helper (Linux root helper; installed with SEER_RESPONSE=1)\n"+
 			"  responder-reset  remove every block and lock SEER added, right now\n"+
 			"  version  print the version\n", version)
 	}
@@ -36,6 +37,8 @@ func main() {
 		os.Exit(runCheck(*configPath))
 	case "run":
 		os.Exit(runAgent(*configPath))
+	case "service":
+		os.Exit(runService(*configPath))
 	case "responder":
 		os.Exit(runResponder(defaultResponderConfigPath))
 	case "responder-reset":
@@ -87,6 +90,10 @@ func runCheck(configPath string) int {
 
 	fmt.Printf("OK: connected to SEER as %q\n", device)
 
+	if checkPlatform(status) {
+		return 0
+	}
+
 	if len(watching) == 0 {
 		fmt.Println("WARNING: no log files found to monitor (is rsyslog or a web server installed?)")
 	}
@@ -103,6 +110,15 @@ func runCheck(configPath string) int {
 }
 
 func runAgent(configPath string) int {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	return runAgentWith(ctx, configPath)
+}
+
+// runAgentWith runs the agent until ctx ends: from a terminal (Ctrl+C or
+// SIGTERM) or as a Windows service (Stop).
+func runAgentWith(ctx context.Context, configPath string) int {
 	config, err := LoadConfig(configPath)
 	if err != nil {
 		log.Print(err)
@@ -117,9 +133,6 @@ func runAgent(configPath string) int {
 
 	log.Printf("seer-agent %s starting, sending to %s", version, config.ServerURL)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-
 	state := LoadState(config.StateDir)
 	status := NewStatus()
 	records := make(chan Record, config.BatchSize*2)
@@ -132,7 +145,7 @@ func runAgent(configPath string) int {
 
 	supervisor := &Supervisor{Config: config, State: state, Status: status, Out: records}
 
-	done := make(chan struct{}, 5)
+	done := make(chan struct{}, 8)
 	workers := 3
 	run := func(function func()) {
 		go func() {
@@ -145,17 +158,19 @@ func runAgent(configPath string) int {
 	run(func() { supervisor.Run(ctx) })
 	run(func() { runHeartbeats(ctx, client, status, time.Duration(config.HeartbeatSeconds)*time.Second) })
 
-	if config.NetworkEnabled() {
+	if hostSensorsSupported && config.NetworkEnabled() {
 		sensor := NewNetworkSensor(records, state, status, time.Duration(config.NetworkIntervalSeconds)*time.Second)
 		workers++
 		run(func() { sensor.Run(ctx) })
 	}
 
-	if config.ActivityEnabled() {
+	if hostSensorsSupported && config.ActivityEnabled() {
 		activity := NewActivitySensor(records, state, status, config.WatchWebPaths)
 		workers++
 		run(func() { activity.Run(ctx) })
 	}
+
+	workers += startPlatformWorkers(ctx, config, records, state, status, run)
 
 	go runCourier(ctx, client, status, config.responderSocket(), 10*time.Second)
 

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"os"
 	"runtime"
-	"strconv"
 	"strings"
 )
 
@@ -62,15 +61,6 @@ func readFirstField(path string) string {
 	}
 
 	return fields[0]
-}
-
-func hostUptimeSeconds() int64 {
-	value, err := strconv.ParseFloat(readFirstField("/proc/uptime"), 64)
-	if err != nil {
-		return 0
-	}
-
-	return int64(value)
 }
 
 func hostName() string {

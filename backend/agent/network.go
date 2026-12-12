@@ -136,6 +136,9 @@ func (n *NetworkSensor) describe(socket Socket, owners map[uint64]ProcInfo) map[
 	data := map[string]any{"user": userName(socket.UID)}
 
 	if info, ok := owners[socket.Inode]; ok {
+		if info.User != "" {
+			data["user"] = info.User
+		}
 		data["process"] = info.Name
 		data["pid"] = info.PID
 		if info.Exe != "" {
@@ -143,6 +146,9 @@ func (n *NetworkSensor) describe(socket Socket, owners map[uint64]ProcInfo) map[
 		}
 		if info.Cmdline != "" {
 			data["cmdline"] = info.Cmdline
+		}
+		if info.SHA256 != "" {
+			data["sha256"] = info.SHA256
 		}
 	}
 
@@ -171,6 +177,9 @@ func (n *NetworkSensor) reportListeners(listeners []Socket, owners map[uint64]Pr
 		item := Listener{Proto: socket.Proto, Address: socket.LocalIP, Port: socket.LocalPort, User: userName(socket.UID)}
 		if info, ok := owners[socket.Inode]; ok {
 			item.Process = info.Name
+			if info.User != "" {
+				item.User = info.User
+			}
 		}
 		summary = append(summary, item)
 	}

@@ -44,12 +44,19 @@ services:
       SEER_PROTECTED_NETWORKS: ${SEER_PROTECTED_NETWORKS:-}
       SEER_ALLOW_LOOPBACK_INTEGRATIONS: ${SEER_ALLOW_LOOPBACK_INTEGRATIONS:-false}
 
-      # Local AI configuration
+      # Recognising known malware by fingerprint (see .env.example).
+      SEER_MALWARE_HASHES: ${SEER_MALWARE_HASHES:-}
+      SEER_MALWARE_HASHES_FILE: ${SEER_MALWARE_HASHES_FILE:-}
+      SEER_ABUSECH_AUTH_KEY: ${SEER_ABUSECH_AUTH_KEY:-}
+
+      # Local AI configuration. The default points at the bundled ollama
+      # service (started with the "ai" profile). Override OLLAMA_BASE_URL in
+      # .env to use Ollama running on the host or on another machine.
       SEER_API_WORKERS: ${SEER_API_WORKERS:-1}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:0.6b}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b-instruct}
       AI_ENABLED: ${AI_ENABLED:-true}
-      AI_REQUEST_TIMEOUT: "120"
+      AI_REQUEST_TIMEOUT: ${AI_REQUEST_TIMEOUT:-300}
 
     ports:
       - "127.0.0.1:8001:8000"
@@ -65,7 +72,12 @@ services:
     environment:
       # Addresses Caddy serves, comma-separated. Include the server's IP so
       # agents can connect without DNS.
-      SEER_ACME_EMAIL: ${SEER_ACME_EMAIL:-}
+      # Default to Caddy's internal (self-signed) CA when no ACME email is
+      # set. This must be "internal", not empty: the Caddyfile's tls directive
+      # needs an argument, and compose always defines this var, so an empty
+      # value would leave a bare `tls` and crash Caddy. Set a real email in
+      # .env (with a public SEER_SITE_ADDRESS) to get a Let's Encrypt cert.
+      SEER_ACME_EMAIL: ${SEER_ACME_EMAIL:-internal}
       SEER_SITE_ADDRESS: ${SEER_SITE_ADDRESS:-seer.home.arpa}
     ports:
       - "${SEER_BIND_IP:?Set SEER_BIND_IP in root .env}:443:443"
@@ -76,13 +88,14 @@ services:
     depends_on:
       - api
 
-  # Optional: run the AI model inside the stack, so a deployment needs
-  # nothing installed on the host machine. Start it with
-  #   docker compose --profile ai up -d
-  # and set OLLAMA_BASE_URL=http://ollama:11434 in .env.
-  #
-  # Behind a profile because anyone with a GPU machine elsewhere should
-  # point SEER at that instead of running a second copy here.
+  # Run the AI model inside the stack, so a deployment needs nothing
+  # installed on the host. Bring the whole stack up with AI using:
+  #   docker compose --profile ai up -d --build
+  # The model is pulled automatically by the ollama-pull service below, so
+  # there is no manual step. A plain `docker compose up -d` leaves AI off
+  # (the AI panels simply show as unavailable); set AI_ENABLED=false to hide
+  # them. To use a GPU box or an Ollama already running on the host, skip the
+  # profile and set OLLAMA_BASE_URL in .env instead.
   ollama:
     image: ollama/ollama:latest
     profiles: ["ai"]
@@ -96,6 +109,28 @@ services:
     # SEER should be able to reach it.
     expose:
       - "11434"
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 20s
+
+  # One-shot: once Ollama is up, pull the model into its volume so the AI
+  # feature works on a fresh clone with no manual command. On later starts
+  # the model is already present, so this returns immediately. It talks to
+  # the ollama server over the network, which then stores the model.
+  ollama-pull:
+    image: ollama/ollama:latest
+    profiles: ["ai"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b-instruct}
+    entrypoint: ["/bin/sh", "-c", "ollama pull \"$${OLLAMA_MODEL}\""]
+    restart: "no"
 
 volumes:
   seer_postgres_data:

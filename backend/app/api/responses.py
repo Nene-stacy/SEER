@@ -112,6 +112,7 @@ def decide_response(
         comments=payload.comments,
     )
 
+    # A playbook step is carried out by the approval itself.
     if response.status == "APPROVED" and payload.execute_now:
         response = execute_response_request(
             db=db,

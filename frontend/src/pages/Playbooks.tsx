@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import { ListOrdered, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ListOrdered, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
 
 import {
   soc,
+  type Frameworks,
+  type LibraryPlaybook,
   type Playbook,
   type PlaybookAction,
   type PlaybookRun,
@@ -23,6 +25,73 @@ const RUN_STATUS: Record<string, { label: string; tone: string }> = {
   CANCELLED: { label: "Cancelled", tone: "neutral" },
 };
 
+// ATT&CK pages live at /techniques/T1003/001/ for sub-technique T1003.001.
+function attackLink(id: string): string {
+  return `https://attack.mitre.org/techniques/${id.replace(".", "/")}/`;
+}
+
+const OWASP_LINK = "https://owasp.org/Top10/2025/";
+
+function FrameworkTags({ frameworks }: { frameworks?: Frameworks }) {
+  if (!frameworks) return null;
+  const { tactics = [], mitre = [], owasp = [] } = frameworks;
+  if (!tactics.length && !mitre.length && !owasp.length) return null;
+
+  return (
+    <div className="playbook-frameworks">
+      {tactics.length > 0 && (
+        <p className="ui-muted">
+          <strong>ATT&amp;CK tactics:</strong> {tactics.join(", ")}
+        </p>
+      )}
+      <div className="ui-inline playbook-tags">
+        {mitre.map((item) => (
+          <a
+            key={item.id}
+            className="pill pill-neutral"
+            href={attackLink(item.id)}
+            target="_blank"
+            rel="noreferrer"
+            title={item.name}
+          >
+            {item.id} {item.name}
+          </a>
+        ))}
+        {owasp.map((item) => (
+          <a
+            key={item.id}
+            className="pill pill-warn"
+            href={OWASP_LINK}
+            target="_blank"
+            rel="noreferrer"
+            title={`OWASP Top 10:2025 ${item.id}`}
+          >
+            OWASP {item.id} {item.name}
+          </a>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// What alerts a playbook answers, in one line.
+function answers(playbook: Playbook): string {
+  const rules = playbook.match_rules ?? [];
+  const techniques = playbook.match_techniques ?? [];
+
+  if (!rules.length && !techniques.length) {
+    return playbook.rule_name === "*" ? "Any rule no other playbook answers" : readable(playbook.rule_name);
+  }
+
+  const parts: string[] = [];
+  if (rules.length) {
+    const shown = rules.slice(0, 3).map(readable).join(", ");
+    parts.push(rules.length > 3 ? `${shown} and ${rules.length - 3} more` : shown);
+  }
+  if (techniques.length) parts.push(`ATT&CK ${techniques.join(", ")}`);
+  return parts.join(" · ");
+}
+
 const EMPTY_STEP: PlaybookStep = {
   action: "",
   parameters: {},
@@ -34,6 +103,7 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
   const [playbooks, setPlaybooks] = useState<Playbook[]>([]);
   const [runs, setRuns] = useState<PlaybookRun[]>([]);
   const [actions, setActions] = useState<PlaybookAction[]>([]);
+  const [library, setLibrary] = useState<LibraryPlaybook[]>([]);
   const [creating, setCreating] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -53,14 +123,21 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
     setError("");
 
     try {
-      const [list, runList, actionList] = await Promise.all([
+      const [list, runList, actionList, libraryList] = await Promise.all([
         soc.playbooks(),
         soc.playbookRuns(),
         soc.playbookActions(),
+        soc.playbookLibrary(),
       ]);
-      setPlaybooks(list);
+      // SEER's own playbooks first, then the organization's.
+      setPlaybooks(
+        [...list].sort(
+          (a, b) => Number(Boolean(b.built_in)) - Number(Boolean(a.built_in)) || a.name.localeCompare(b.name)
+        )
+      );
       setRuns(runList);
       setActions(actionList);
+      setLibrary(libraryList);
     } catch (err) {
       setError(errorText(err, "Something went wrong."));
     } finally {
@@ -130,6 +207,34 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
+  async function restoreDefault(playbook: Playbook) {
+    if (!window.confirm(`Put "${playbook.name}" back the way SEER ships it? Your changes to it are lost.`)) return;
+    setError("");
+
+    try {
+      await soc.restorePlaybookDefault(playbook.id);
+      setSuccess(`"${playbook.name}" is back to SEER's version.`);
+      await load();
+    } catch (err) {
+      setError(errorText(err, "Something went wrong."));
+    }
+  }
+
+  async function addBack(entry: LibraryPlaybook) {
+    setError("");
+
+    try {
+      await soc.addFromLibrary(entry.key);
+      setSuccess(`"${entry.name}" is back and switched on.`);
+      await load();
+    } catch (err) {
+      setError(errorText(err, "Something went wrong."));
+    }
+  }
+
+  const changed = new Set(library.filter((entry) => entry.changed).map((entry) => entry.playbook_id));
+  const removed = library.filter((entry) => !entry.installed);
+
   function setStep(index: number, changes: Partial<PlaybookStep>) {
     setDraft((current) => ({
       ...current,
@@ -146,7 +251,11 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
           <h2>Playbooks</h2>
           <p className="ui-muted">
             Several response actions in order, then a check on whether the attack
-            actually stopped. Each step still follows the approval rules.
+            actually stopped. SEER comes with a playbook for each kind of attack it
+            detects, mapped to MITRE ATT&amp;CK and the OWASP Top 10, and switched on.
+            Steps marked "runs unattended" happen at once; the rest wait for one
+            click of approval. Change any of them, or add your own: a playbook you
+            write for a rule always takes precedence.
           </p>
         </div>
         <div className="ui-inline">
@@ -176,9 +285,17 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
             <div className="panel ev-panel" key={playbook.id}>
               <div className="ui-section-head">
                 <div>
-                  <h3>{playbook.name}</h3>
+                  <h3>
+                    {playbook.built_in && (
+                      <span className="pill pill-good" title="Built into SEER">
+                        <ShieldCheck size={12} /> Built-in
+                      </span>
+                    )}{" "}
+                    {playbook.name}
+                    {changed.has(playbook.id) && <span className="pill"> edited</span>}
+                  </h3>
                   <p className="ui-muted">
-                    {playbook.rule_name === "*" ? "Any rule" : readable(playbook.rule_name)}
+                    {answers(playbook)}
                     {" · "}
                     {severityLabel(playbook.minimum_severity)} and above
                     {" · "}
@@ -196,6 +313,15 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
                       <button className="secondary-button" onClick={() => void toggle(playbook)}>
                         {playbook.enabled ? "Turn off" : "Enable"}
                       </button>
+                      {playbook.built_in && changed.has(playbook.id) && (
+                        <button
+                          className="icon-button"
+                          title="Restore SEER's version"
+                          onClick={() => void restoreDefault(playbook)}
+                        >
+                          <RotateCcw size={15} />
+                        </button>
+                      )}
                       <button
                         className="icon-button"
                         title="Delete"
@@ -209,6 +335,8 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
               </div>
 
               {playbook.description && <p>{playbook.description}</p>}
+
+              <FrameworkTags frameworks={playbook.frameworks} />
 
               <ol className="playbook-steps">
                 {playbook.steps.map((step, index) => (
@@ -224,6 +352,28 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
             </div>
           ))}
         </div>
+      )}
+
+      {isAdmin && removed.length > 0 && (
+        <>
+          <h3 className="ui-section-title">Removed built-in playbooks</h3>
+          <div className="ui-wrap">
+            {removed.map((entry) => (
+              <div className="panel ev-panel" key={entry.key}>
+                <div className="ui-section-head">
+                  <div>
+                    <h3>{entry.name}</h3>
+                    <p className="ui-muted">{entry.description}</p>
+                  </div>
+                  <button className="secondary-button" onClick={() => void addBack(entry)}>
+                    <Plus size={15} /> Add back
+                  </button>
+                </div>
+                <FrameworkTags frameworks={entry.frameworks} />
+              </div>
+            ))}
+          </div>
+        </>
       )}
 
       <h3 className="ui-section-title">Recent runs</h3>
@@ -392,7 +542,7 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
                       </label>
                     ) : (
                       <p className="ui-muted">
-                        This action cannot be undone, so it always waits for approval.
+                        This action always waits for someone to approve it.
                       </p>
                     )}
                   </>

@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -102,7 +104,7 @@ func newRig(t *testing.T) *responderRig {
 
 	cfg := &ResponderConfig{
 		PublicKey: base64.StdEncoding.EncodeToString(public), Device: "skdevice1234",
-		ServerURL: "https://seer.example.com", Journal: filepath.Join(dir, "journal.json"),
+		ServerURL: "https://seer.example.com", Journal: filepath.Join(dir, "state", "journal.json"),
 		MinUserID: 1000, MaxBlocks: 3, Protected: []string{"203.0.113.0/24", "198.51.100.9"},
 		ProtectedUsers: []string{"ceo"},
 	}

@@ -1,4 +1,5 @@
 
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
@@ -28,6 +29,8 @@ from app.services import notifications, playbooks
 from app.services.soar import automated_actions  # noqa: F401
 from app.services.soar import containment_actions  # noqa: F401
 from app.services.soar import investigation  # noqa: F401
+
+logger = logging.getLogger(__name__)
 
 
 def create_response_request(
@@ -379,9 +382,19 @@ def decide_response_request(
     db.commit()
     db.refresh(response)
 
-    # A rejected step ends its playbook, so the run does not keep
-    # waiting for a decision that has already been made.
-    playbooks.on_response_finished(db, response)
+    # An approved playbook step is carried out at once, so the run moves on
+    # without a second click. A rejected step ends its playbook, so the run
+    # does not keep waiting for a decision that has already been made.
+    if decision == "APPROVED" and (response.parameters or {}).get("playbook_run_id"):
+        try:
+            response = execute_response_request(db, tenant_id, response.id)
+        except HTTPException:
+            raise
+        except Exception:
+            db.rollback()
+            logger.exception("Approved playbook step %s could not be executed", response.id)
+    else:
+        playbooks.on_response_finished(db, response)
 
     return response
 

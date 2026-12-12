@@ -231,12 +231,25 @@ def evaluate_automated_responses(
     if not alert or not alert.tenant_id:
         return []
 
-    # Read the alert and tell people about it before deciding what to do.
-    # This used to happen only when a policy matched, which meant the
-    # alerts SEER could not contain by itself -- the ones most needing a
-    # person -- arrived with no advice at all.
-    _store_ai_reading(db, alert)
-    notifications.send_alert_notice(db, alert)
+    # Contain first, then read and tell. Containment is decided by the
+    # company's policies and playbooks, never by the model, so it must not
+    # wait for it: on a server without a GPU a reading can take minutes, and
+    # an attacker should not be given those minutes. (Wazuh's active
+    # response works the same way: rule matched, action taken, no model in
+    # the path.) The notice still goes out for every alert, including the
+    # ones SEER could not contain by itself, and now it can say what SEER
+    # already did.
+    try:
+        results = _contain(db, alert)
+    finally:
+        _store_ai_reading(db, alert)
+        notifications.send_alert_notice(db, alert)
+
+    return results
+
+
+def _contain(db: Session, alert: Alert) -> list[dict]:
+    """Run the playbook or the matching policies for an alert."""
 
     # A playbook is a deliberate, ordered answer to this kind of alert, so
     # it takes the alert instead of the single-action policies. Running both
@@ -253,15 +266,15 @@ def evaluate_automated_responses(
             for run in runs
         ]
 
-    # 1. Match policies first. Most alerts match none, and
-    # those should never wait on the AI model.
+    # 1. Match policies first. Most alerts match none.
     policies = _matching_policies(db, alert)
 
     if not policies:
         return []
 
-    # 2. Reuse the reading taken above, so the model is asked once per
-    # alert however many policies match.
+    # 2. Attach SEER's reading to the request when the alert already has
+    # one (a repeat of a known alert). A new alert is contained without
+    # waiting; its reading is added to the alert right after.
     ai_result = alert.ai_recommendation
 
     submitted_actions = []

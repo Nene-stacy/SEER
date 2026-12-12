@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import DateTime, String
+from sqlalchemy import DateTime, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -30,4 +30,13 @@ class Organization(Base):
         DateTime(timezone=True),
         nullable=False,
         default=datetime.utcnow
+    )
+
+    # Which version of SEER's playbook library this organization has been
+    # given. New library playbooks are added once; deleted ones stay deleted.
+    playbook_library_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
     )

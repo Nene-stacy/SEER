@@ -13,6 +13,7 @@ success when its steps succeed: it watches the attacker for a few minutes
 afterwards, and says so plainly when the activity carried on.
 """
 
+import fnmatch
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -27,6 +28,9 @@ from app.services.soar.action_registry import ACTION_DEFINITIONS
 from app.services.soar.targets import _alert_event
 
 logger = logging.getLogger(__name__)
+
+# A response has ended once it reaches one of these.
+FINAL_RESPONSE_STATUSES = {"SUCCEEDED", "FAILED", "REJECTED", "CANCELLED"}
 
 # A run is finished once it reaches one of these.
 TERMINAL_STATUSES = {"STOPPED", "CONTINUED", "FAILED", "CANCELLED"}
@@ -118,6 +122,11 @@ def subject_for(db: Session, alert: Alert) -> tuple[str | None, str | None]:
     if event is None:
         return (None, None)
 
+    # The machine reached out (a reverse shell, malware calling home): the
+    # address it called is the attacker.
+    if event.event_type == "network_connection" and event.destination_ip:
+        return ("destination_ip", event.destination_ip)
+
     if event.source_ip:
         return ("source_ip", event.source_ip)
 
@@ -130,8 +139,64 @@ def subject_for(db: Session, alert: Alert) -> tuple[str | None, str | None]:
     return (None, None)
 
 
+# Detection rules whose alerts carry an administrator's own rule name; the
+# deduplication key still starts with the rule type, so a library playbook
+# written for "repeated_failed_logins" covers every rule of that type.
+DETECTION_RULE_TYPES = {
+    "repeated_failed_logins", "failed_logins_followed_by_success", "port_scan",
+}
+
+
+def alert_rule_names(alert: Alert) -> set[str]:
+    names = {alert.rule_name}
+    prefix = (alert.deduplication_key or "").split(":", 1)[0]
+    if prefix in DETECTION_RULE_TYPES:
+        names.add(prefix)
+    return names
+
+
+def alert_techniques(db: Session, alert: Alert) -> list[str]:
+    event = _alert_event(db, alert)
+    return [str(item) for item in ((event.mitre_techniques if event else None) or [])]
+
+
+def match_strength(playbook: Playbook, names: set[str], techniques: list[str]) -> int:
+    """
+    How specifically a pattern playbook answers an alert: 3 for a rule it
+    names exactly, 2 for a wildcard ("persistence:*"), 1 for an ATT&CK
+    technique it covers ("T1547" covers "T1547.001"), 0 for none.
+    """
+
+    best = 0
+
+    for pattern in playbook.match_rules or []:
+        pattern = str(pattern)
+        if "*" not in pattern:
+            if pattern in names:
+                return 3
+        elif any(fnmatch.fnmatchcase(name, pattern) for name in names):
+            best = max(best, 2)
+
+    for technique in playbook.match_techniques or []:
+        technique = str(technique).upper()
+        if any(item.upper() == technique or item.upper().startswith(technique + ".") for item in techniques):
+            best = max(best, 1)
+
+    return best
+
+
 def matching_playbooks(db: Session, alert: Alert) -> list[Playbook]:
-    """Enabled playbooks whose rule and severity match this alert."""
+    """
+    The enabled playbooks that should answer this alert, most specific
+    first and only one tier of them, so two playbooks never contain the
+    same attack twice:
+
+    1. playbooks written for exactly this rule (rule_name),
+    2. otherwise the single best pattern playbook (the library's): exact
+       rule over wildcard over technique, an administrator's own over the
+       library's,
+    3. otherwise the catch-alls (rule_name "*" without patterns).
+    """
 
     candidates = (
         db.query(Playbook)
@@ -139,18 +204,30 @@ def matching_playbooks(db: Session, alert: Alert) -> list[Playbook]:
             Playbook.tenant_id == alert.tenant_id,
             Playbook.enabled.is_(True),
             Playbook.minimum_severity <= alert.severity,
-            Playbook.rule_name.in_([alert.rule_name, "*"]),
         )
         .order_by(Playbook.id.asc())
         .all()
     )
 
-    # A rule named exactly wins over a catch-all, so an organization can
-    # have one general playbook and a specific one for a rule that needs
-    # different handling, without both firing.
-    exact = [item for item in candidates if item.rule_name == alert.rule_name]
+    def is_pattern(item: Playbook) -> bool:
+        return bool(item.match_rules or item.match_techniques)
 
-    return exact or candidates
+    exact = [item for item in candidates if not is_pattern(item) and item.rule_name == alert.rule_name]
+    if exact:
+        return exact
+
+    names = alert_rule_names(alert)
+    techniques = alert_techniques(db, alert)
+    scored = [
+        (match_strength(item, names, techniques), item.library_key is None, -item.id, item)
+        for item in candidates
+        if is_pattern(item)
+    ]
+    scored = [entry for entry in scored if entry[0] > 0]
+    if scored:
+        return [max(scored, key=lambda entry: entry[:3])[3]]
+
+    return [item for item in candidates if not is_pattern(item) and item.rule_name == "*"]
 
 
 def start_playbooks_for_alert(db: Session, alert: Alert) -> list[PlaybookRun]:
@@ -235,7 +312,10 @@ def _launch_step(
     the action handlers, which import this module for the completion hook.
     """
 
-    from app.services.response_management import create_response_request
+    from app.services.response_management import (
+        create_response_request,
+        execute_response_request,
+    )
 
     steps = playbook.steps or []
 
@@ -309,6 +389,18 @@ def _launch_step(
 
     db.commit()
 
+    # A step that needs no decision (or that the playbook may run unattended)
+    # is carried out now. Leaving it APPROVED would mean nothing happens until
+    # someone presses "execute", which defeats the point of a playbook.
+    # Finishing the response advances the run (on_response_finished), and an
+    # agent command advances it later, when the device reports back.
+    if response.status == "APPROVED":
+        try:
+            execute_response_request(db, run.tenant_id, response.id)
+        except Exception:
+            db.rollback()
+            logger.exception("Playbook run %s could not execute step %s", run.id, run.step_index)
+
 
 def _after_step(
     db: Session,
@@ -350,6 +442,12 @@ def on_response_finished(db: Session, response: ResponseAction) -> None:
     if not run_id:
         return
 
+    # Only a final answer moves the run. An approval is not one: the step
+    # still has to be carried out, and treating APPROVED as "did not
+    # succeed" used to end the run the moment someone approved it.
+    if response.status not in FINAL_RESPONSE_STATUSES:
+        return
+
     run = (
         db.query(PlaybookRun)
         .filter(
@@ -375,8 +473,10 @@ def on_response_finished(db: Session, response: ResponseAction) -> None:
 
     step = steps[run.step_index]
 
-    # Keep the log honest about how the step actually ended.
-    results = list(run.step_results or [])
+    # Keep the log honest about how the step actually ended. Copies, not
+    # the stored dicts: changed in place, the JSON column compares equal to
+    # itself and the new status is never saved.
+    results = [dict(entry) for entry in (run.step_results or [])]
 
     for entry in results:
         if entry.get("response_action_id") == response.id:
@@ -459,6 +559,7 @@ def _activity_since(db: Session, run: PlaybookRun, since: datetime) -> int:
 
     column = {
         "source_ip": Event.source_ip,
+        "destination_ip": Event.destination_ip,
         "hostname": Event.hostname,
         "username": Event.username,
     }.get(run.subject_kind or "")
@@ -466,7 +567,23 @@ def _activity_since(db: Session, run: PlaybookRun, since: datetime) -> int:
     if column is None:
         return 0
 
-    return query.filter(column == run.subject_value).count()
+    query = query.filter(column == run.subject_value)
+
+    # A machine or an account produces ordinary events all the time, so
+    # for those only a repeat of what raised the alert counts: the same
+    # kind of event, at least as serious. A malware program that comes
+    # back and connects out again counts; the user opening email does not.
+    if run.subject_kind in ("hostname", "username"):
+        alert = db.get(Alert, run.alert_id)
+        original = _alert_event(db, alert) if alert is not None else None
+
+        if original is not None:
+            query = query.filter(
+                Event.event_type == original.event_type,
+                Event.severity >= max(3, int(original.severity or 0)),
+            )
+
+    return query.count()
 
 
 def verify_run(db: Session, run: PlaybookRun) -> PlaybookRun:

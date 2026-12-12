@@ -14,6 +14,17 @@ import {
 } from "../components/ui";
 import { errorText, formatTime, readable, timeAgo } from "../lib/format";
 
+// Agent actions SEER can reverse: lift a block or lock, restore a
+// quarantined file or removed autorun, release an isolated machine. An
+// ended program has no undo.
+const UNDOABLE = [
+  "agent_block_ip",
+  "agent_lock_account",
+  "agent_quarantine_file",
+  "agent_remove_persistence",
+  "agent_isolate_host",
+];
+
 const TABS = [
   { label: "Waiting for approval", status: "PENDING_APPROVAL" },
   { label: "Approved", status: "APPROVED" },
@@ -251,13 +262,13 @@ function ResponseDrawer({
         </div>
       )}
 
-      {/* A finished block or account lock can be lifted early if it was a mistake. */}
+      {/* A finished block, lock, quarantine, removal or isolation can be reversed if it was a mistake. */}
       {canWrite &&
         response.status === "SUCCEEDED" &&
-        ["agent_block_ip", "agent_lock_account"].includes(response.action_name) &&
+        UNDOABLE.includes(response.action_name) &&
         !(response.execution_result as { dry_run?: boolean } | null)?.dry_run && (
           <div className="ui-actions">
-            <button className="secondary-button" disabled={busy} onClick={() => void run(() => soc.undo(response.id), () => "Undo sent. The server lifts it within seconds.")}>
+            <button className="secondary-button" disabled={busy} onClick={() => void run(() => soc.undo(response.id), () => "Undo sent. The machine reverses it within seconds.")}>
               Undo now
             </button>
           </div>

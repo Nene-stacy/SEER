@@ -11,6 +11,7 @@ event data flattened), and flat exports ({"EventID", "Computer",
 import re
 from typing import Any
 
+from app.services import malware_hashes
 from app.services.ingestion.adapters import windows_threats
 from app.services.ingestion.base import (
     NormalizedEvent,
@@ -40,7 +41,57 @@ SECURITY_EVENT_TYPES = {
     4776: ("credential_validation", 1),
     1102: ("audit_log_cleared", 5),
     7045: ("service_installed", 3),
+    # Process creation from the Security log. Unlike Sysmon it needs no
+    # extra software, only "Audit Process Creation" (the SEER installer
+    # turns it on, with command lines included).
+    4688: ("process_creation", 1),
+    4697: ("service_installed", 3),
+    4698: ("scheduled_task_created", 3),
 }
+
+# The System log. 7045 lives here; 104 is "a log was cleared".
+SYSTEM_EVENT_TYPES = {
+    104: ("event_log_cleared", 4),
+    7045: ("service_installed", 3),
+}
+
+# Microsoft-Windows-PowerShell/Operational. 4104 is the code PowerShell
+# actually ran, after any -EncodedCommand has been decoded, so it sees what
+# a command line hides.
+POWERSHELL_EVENT_TYPES = {
+    4104: ("powershell_script_block", 1),
+}
+
+# Microsoft-Windows-Windows Defender/Operational.
+DEFENDER_EVENT_TYPES = {
+    1116: ("malware_detected", 4),
+    1117: ("malware_action_taken", 3),
+    1119: ("malware_action_failed", 5),
+    5001: ("defender_protection_disabled", 4),
+    5007: ("defender_config_changed", 2),
+    5010: ("defender_protection_disabled", 4),
+    5012: ("defender_protection_disabled", 4),
+}
+
+# Event IDs repeat between logs (Defender's 1116 is not a Security event),
+# so the log an event came from decides how it is read.
+def _channel_kind(channel: str, provider: str) -> str:
+    name = f"{channel} {provider}".lower()
+
+    if "sysmon" in name:
+        return "sysmon"
+    if "defender" in name:
+        return "defender"
+    if "powershell" in name:
+        return "powershell"
+    if channel.lower() == "system":
+        return "system"
+    return "security"
+
+
+# A scheduled task's XML names what it runs in <Command> and <Arguments>.
+TASK_COMMAND = re.compile(r"<Command>(.*?)</Command>", re.I | re.S)
+TASK_ARGUMENTS = re.compile(r"<Arguments>(.*?)</Arguments>", re.I | re.S)
 
 SYSMON_EVENT_TYPES = {
     1: ("process_creation", 1),
@@ -64,6 +115,7 @@ PRIVILEGED_GROUPS = {
 }
 
 LSASS = re.compile(r"\\lsass\.exe$", re.I)
+SYSMON_SHA256 = re.compile(r"SHA256=([0-9A-Fa-f]{64})")
 
 # When a shipper sends Windows "string inserts" (an ordered list)
 # instead of named EventData, these positions give the field names.
@@ -168,7 +220,8 @@ class WindowsEventAdapter:
             or _first(record, "ProviderName", "SourceName", "Provider")
             or ""
         )
-        is_sysmon = "sysmon" in channel.lower() or "sysmon" in provider.lower()
+        kind = _channel_kind(channel, provider)
+        is_sysmon = kind == "sysmon"
 
         host = record.get("host") if isinstance(record.get("host"), dict) else {}
         hostname = (
@@ -177,7 +230,12 @@ class WindowsEventAdapter:
             or _first(host, "name", "hostname")
         )
 
-        table = SYSMON_EVENT_TYPES if is_sysmon else SECURITY_EVENT_TYPES
+        table = {
+            "sysmon": SYSMON_EVENT_TYPES,
+            "defender": DEFENDER_EVENT_TYPES,
+            "powershell": POWERSHELL_EVENT_TYPES,
+            "system": {**SECURITY_EVENT_TYPES, **SYSTEM_EVENT_TYPES},
+        }.get(kind, SECURITY_EVENT_TYPES)
         event_type, severity = table.get(event_id, ("windows_event", 1))
 
         external_id = _first(winlog, "record_id") or _first(record, "RecordNumber", "EventRecordID")
@@ -202,8 +260,105 @@ class WindowsEventAdapter:
 
         if is_sysmon:
             return self._sysmon(event, event_id, data)
+        if kind == "defender":
+            return self._defender(event, event_id, data)
+        if kind == "powershell":
+            return self._powershell(event, event_id, data)
+        if kind == "system" and event_id == 104:
+            return self._log_cleared(event, data)
 
         return self._security(event, event_id, data)
+
+    # -----------------------------------------------------
+
+    @staticmethod
+    def _apply(event: NormalizedEvent, signal: Signal | None) -> None:
+        if signal is not None:
+            event.severity = max(event.severity, signal.severity)
+            event.signal = signal
+
+    def _defender(self, event: NormalizedEvent, event_id: int, data: dict) -> NormalizedEvent:
+        """Windows Defender: malware found, and Defender being switched off."""
+
+        threat = clean(_first(data, "Threat Name", "ThreatName"))
+        path = clean(_first(data, "Path", "Threat Path"))
+        event.username = clean(_first(data, "Detection User", "User"))
+        event.process_name = clean(_first(data, "Process Name", "ProcessName"))
+        event.metadata.update({
+            "threat_name": threat,
+            "threat_path": path,
+            "threat_severity": clean(_first(data, "Severity Name")),
+            "action": clean(_first(data, "Action Name")),
+        })
+        where = f" on {event.hostname}" if event.hostname else ""
+
+        if event_id == 1116:
+            severe = str(_first(data, "Severity Name") or "").lower() in ("severe", "high")
+            self._apply(event, Signal(
+                rule="defender_malware_detected",
+                title=f"Windows Defender detected {threat or 'malware'}{where}",
+                severity=5 if severe else 4,
+                mitre_techniques=["T1204"],
+            ))
+        elif event_id == 1117:
+            self._apply(event, Signal(
+                rule="defender_malware_remediated",
+                title=f"Windows Defender removed {threat or 'malware'}{where}",
+                severity=3,
+            ))
+        elif event_id == 1119:
+            self._apply(event, Signal(
+                rule="defender_remediation_failed",
+                title=f"Windows Defender could NOT remove {threat or 'malware'}{where}",
+                severity=5,
+                mitre_techniques=["T1204"],
+            ))
+        elif event_id in (5001, 5010, 5012):
+            self._apply(event, Signal(
+                rule="defender_protection_disabled",
+                title=f"Windows Defender protection switched off{where}",
+                severity=4,
+                mitre_techniques=["T1562.001"],
+            ))
+        elif event_id == 5007:
+            new_value = str(_first(data, "New Value", "NewValue") or "")
+            event.metadata["new_value"] = clean(new_value)
+
+            # An exclusion lets malware sit in a folder Defender never scans.
+            if "\\exclusions\\" in new_value.lower():
+                self._apply(event, Signal(
+                    rule="defender_exclusion_added",
+                    title=f"Windows Defender exclusion added{where}",
+                    severity=4,
+                    mitre_techniques=["T1562.001"],
+                ))
+
+        return event
+
+    def _powershell(self, event: NormalizedEvent, event_id: int, data: dict) -> NormalizedEvent:
+        """PowerShell script blocks: judge the code that actually ran."""
+
+        if event_id == 4104:
+            script = clean(_first(data, "ScriptBlockText"))
+            event.process_name = "powershell.exe"
+            event.process_command_line = script
+            event.metadata["script_path"] = clean(_first(data, "Path"))
+
+            self._apply(event, windows_threats.inspect_process(
+                "powershell.exe", script, None, event.hostname,
+            ))
+
+        return event
+
+    def _log_cleared(self, event: NormalizedEvent, data: dict) -> NormalizedEvent:
+        event.username = clean(_first(data, "SubjectUserName"))
+        self._apply(event, Signal(
+            rule="event_log_cleared",
+            title=f"Windows {_first(data, 'Channel') or 'System'} log cleared on {event.hostname}",
+            severity=4,
+            mitre_techniques=["T1070.001"],
+        ))
+        return event
 
     # -----------------------------------------------------
 
@@ -255,9 +410,45 @@ class WindowsEventAdapter:
                     mitre_techniques=["T1098"],
                 )
 
-        if event_id == 7045:
+        if event_id in (7045, 4697):
             service_file = clean(_first(data, "ImagePath", "ServiceFileName"))
             event.process_command_line = service_file
+            event.metadata["service_name"] = clean(_first(data, "ServiceName"))
+
+            # Attack tools install a service whose "program" is a script
+            # or an encoded PowerShell command.
+            self._apply(event, windows_threats.inspect_process(
+                service_file, service_file, None, event.hostname,
+            ))
+
+        if event_id == 4688:
+            # Security 4688: the new process, its command line (when the
+            # "include command line" policy is on) and who started it.
+            event.process_name = clean(_first(data, "NewProcessName"))
+            event.process_command_line = clean(_first(data, "CommandLine"))
+            event.process_id = clean(_first(data, "NewProcessId"))
+            event.username = clean(_first(data, "TargetUserName", "SubjectUserName"))
+            parent = clean(_first(data, "ParentProcessName"))
+            event.metadata["parent_image"] = parent
+
+            self._apply(event, windows_threats.inspect_process(
+                event.process_name, event.process_command_line, parent, event.hostname,
+            ))
+
+        if event_id == 4698:
+            content = str(_first(data, "TaskContent") or "")
+            command = TASK_COMMAND.search(content)
+            arguments = TASK_ARGUMENTS.search(content)
+            task_line = " ".join(
+                part.group(1).strip() for part in (command, arguments) if part
+            )
+            event.username = clean(_first(data, "SubjectUserName"))
+            event.process_command_line = clean(task_line)
+            event.metadata["task_name"] = clean(_first(data, "TaskName"))
+
+            self._apply(event, windows_threats.inspect_process(
+                task_line, task_line, None, event.hostname,
+            ))
 
         return event
 
@@ -280,6 +471,13 @@ class WindowsEventAdapter:
             if signal is not None:
                 event.severity = signal.severity
                 event.signal = signal
+
+            # Sysmon: "SHA256=ABC...,MD5=..." (whatever hashes it was set to take).
+            sha = SYSMON_SHA256.search(str(_first(data, "Hashes") or ""))
+            match = malware_hashes.lookup(sha.group(1)) if sha else None
+            if match is not None:
+                event.severity = 5
+                event.signal = malware_hashes.signal_for(match, f"ran as {event.process_name}")
 
         elif event_id == 11:
             target = clean(_first(data, "TargetFilename", "TargetFileName"))

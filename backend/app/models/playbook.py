@@ -35,6 +35,8 @@ class Playbook(Base):
 
     __table_args__ = (
         UniqueConstraint("tenant_id", "name", name="uq_playbook_tenant_name"),
+        # NULL for an administrator's own playbooks, which may be many.
+        Index("ix_playbooks_tenant_library_key", "tenant_id", "library_key", unique=True),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -59,6 +61,23 @@ class Playbook(Base):
         server_default="*",
     )
 
+    # Detection rules this playbook answers besides rule_name, with "*"
+    # wildcards ("persistence:*"), and MITRE ATT&CK techniques it covers
+    # ("T1547" covers T1547.001). Used by the built-in library; a playbook
+    # with either list is not a catch-all, whatever rule_name says.
+    match_rules: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    match_techniques: Mapped[list | None] = mapped_column(JSON, nullable=True)
+
+    # What the playbook answers, for people: ATT&CK tactics and techniques,
+    # OWASP Top 10 categories. {"tactics": [...], "mitre": [{"id", "name"}],
+    # "owasp": [{"id", "name"}]}
+    frameworks: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+
+    # Set when the playbook came from SEER's library, so it can be restored
+    # to the shipped version.
+    library_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    library_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     # Alerts below this severity are ignored.
     minimum_severity: Mapped[int] = mapped_column(
         Integer,
@@ -67,7 +86,8 @@ class Playbook(Base):
         server_default="4",
     )
 
-    # New playbooks stay off until someone reads the steps and enables them.
+    # A playbook written by an administrator starts off, until someone has
+    # read its steps. SEER's library playbooks are installed switched on.
     enabled: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

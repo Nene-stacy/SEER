@@ -10,6 +10,7 @@ from app.core.tenant import get_db
 from app.models.playbook import Playbook, PlaybookRun
 from app.models.user import User
 from app.services.audit import record_audit
+from app.services import playbook_library
 from app.services.playbooks import validate_steps
 from app.services.soar.action_registry import ACTION_DEFINITIONS
 
@@ -30,10 +31,23 @@ class StepIn(BaseModel):
     auto_execute: bool = False
 
 
+def _check_patterns(value: list[str] | None) -> list[str] | None:
+    if value is None:
+        return None
+    cleaned = [str(item).strip() for item in value if str(item).strip()]
+    if len(cleaned) > 50 or any(len(item) > 120 for item in cleaned):
+        raise ValueError("At most 50 patterns of up to 120 characters each.")
+    return cleaned
+
+
 class PlaybookIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = ""
     rule_name: str = "*"
+    # Extra rules ("persistence:*") and MITRE ATT&CK techniques ("T1547")
+    # the playbook answers. A playbook with either is not a catch-all.
+    match_rules: list[str] = Field(default_factory=list)
+    match_techniques: list[str] = Field(default_factory=list)
     minimum_severity: int = Field(default=4, ge=1, le=5)
     enabled: bool = False
     steps: list[StepIn]
@@ -47,11 +61,23 @@ class PlaybookIn(BaseModel):
 
         return value
 
+    @field_validator("match_rules", "match_techniques")
+    @classmethod
+    def check_patterns(cls, value):
+        return _check_patterns(value)
+
 
 class PlaybookUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = None
     rule_name: str | None = None
+    match_rules: list[str] | None = None
+    match_techniques: list[str] | None = None
+
+    @field_validator("match_rules", "match_techniques")
+    @classmethod
+    def check_patterns(cls, value):
+        return _check_patterns(value)
     minimum_severity: int | None = Field(default=None, ge=1, le=5)
     enabled: bool | None = None
     steps: list[StepIn] | None = None
@@ -64,6 +90,11 @@ def _serialize(playbook: Playbook) -> dict:
         "name": playbook.name,
         "description": playbook.description,
         "rule_name": playbook.rule_name,
+        "match_rules": playbook.match_rules or [],
+        "match_techniques": playbook.match_techniques or [],
+        "frameworks": playbook.frameworks or {"tactics": [], "mitre": [], "owasp": []},
+        "library_key": playbook.library_key,
+        "built_in": playbook.library_key is not None,
         "minimum_severity": playbook.minimum_severity,
         "enabled": playbook.enabled,
         "steps": playbook.steps,
@@ -88,6 +119,15 @@ def _serialize_run(run: PlaybookRun) -> dict:
         "started_at": run.started_at,
         "finished_at": run.finished_at,
     }
+
+
+def _rule_name(value: str, has_patterns) -> str:
+    """A pattern playbook is never a catch-all, so it is not shown as "*"."""
+
+    value = (value or "").strip()
+    if has_patterns and value in ("", "*"):
+        return ""
+    return value or "*"
 
 
 def _get(db: Session, tenant_id: int, playbook_id: int) -> Playbook:
@@ -152,7 +192,9 @@ def create_playbook(
         tenant_id=user.organization_id,
         name=payload.name.strip(),
         description=payload.description,
-        rule_name=payload.rule_name.strip() or "*",
+        rule_name=_rule_name(payload.rule_name, payload.match_rules or payload.match_techniques),
+        match_rules=payload.match_rules or None,
+        match_techniques=payload.match_techniques or None,
         minimum_severity=payload.minimum_severity,
         enabled=payload.enabled,
         steps=_checked_steps(payload.steps),
@@ -186,6 +228,99 @@ def create_playbook(
     return _serialize(playbook)
 
 
+@router.get("/library")
+def list_library(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(*READERS)),
+) -> list[dict]:
+    """
+    SEER's built-in playbooks, and which of them this organization has.
+
+    "changed" means an administrator edited the playbook; restoring it puts
+    back SEER's version. "installed" is false when it was deleted, and it
+    can be added back.
+    """
+
+    have = {
+        item.library_key: item
+        for item in db.query(Playbook).filter(
+            Playbook.tenant_id == user.organization_id,
+            Playbook.library_key.isnot(None),
+        )
+    }
+
+    listing = []
+    for template in playbook_library.TEMPLATES:
+        installed = have.get(template.key)
+        shipped = playbook_library.build(template, user.organization_id)
+        listing.append({
+            "key": template.key,
+            "name": template.name,
+            "description": template.description,
+            "minimum_severity": template.minimum_severity,
+            "match_rules": template.match_rules,
+            "match_techniques": template.match_techniques,
+            "frameworks": template.frameworks(),
+            "steps": shipped.steps,
+            "installed": installed is not None,
+            "playbook_id": installed.id if installed else None,
+            "enabled": installed.enabled if installed else False,
+            "changed": bool(installed) and any(
+                getattr(installed, field) != getattr(shipped, field)
+                for field in ("steps", "minimum_severity", "match_rules", "match_techniques", "verify_minutes")
+            ),
+        })
+    return listing
+
+
+@router.post("/library/{key}", status_code=status.HTTP_201_CREATED)
+def add_from_library(
+    key: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(ORG_ADMIN)),
+) -> dict:
+    """Add back a built-in playbook that was deleted."""
+
+    try:
+        playbook = playbook_library.reinstall(db, user.organization_id, key)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc))
+
+    record_audit(
+        db=db, tenant_id=user.organization_id, actor_user_id=user.id,
+        action="PLAYBOOK_CREATED", target_type="playbook", target_id=str(playbook.id),
+        details={"name": playbook.name, "library_key": key},
+    )
+    db.commit()
+    db.refresh(playbook)
+    return _serialize(playbook)
+
+
+@router.post("/{playbook_id}/restore-default")
+def restore_library_default(
+    playbook_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(ORG_ADMIN)),
+) -> dict:
+    """Undo an administrator's changes to a built-in playbook."""
+
+    playbook = _get(db, user.organization_id, playbook_id)
+
+    try:
+        playbook_library.restore_default(db, playbook)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+
+    record_audit(
+        db=db, tenant_id=user.organization_id, actor_user_id=user.id,
+        action="PLAYBOOK_UPDATED", target_type="playbook", target_id=str(playbook.id),
+        details={"restored_default": playbook.library_key},
+    )
+    db.commit()
+    db.refresh(playbook)
+    return _serialize(playbook)
+
+
 @router.put("/{playbook_id}")
 def update_playbook(
     playbook_id: int,
@@ -209,6 +344,10 @@ def update_playbook(
     ):
         if field in changes and changes[field] is not None:
             setattr(playbook, field, changes[field])
+
+    for field in ("match_rules", "match_techniques"):
+        if field in changes:
+            setattr(playbook, field, changes[field] or None)
 
     record_audit(
         db=db,
