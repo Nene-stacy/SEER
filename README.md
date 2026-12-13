@@ -9,7 +9,7 @@
 [![Docker](https://img.shields.io/badge/runs%20on-Docker%20Compose-2496ED.svg)](#quick-start)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 
-**SEER watches your systems for attacks, responds safely, and hunts for vulnerabilities across your networks, servers, web apps, APIs and source code — then tells you, in plain language, what it found and how to fix it.**
+**SEER watches your systems for attacks, responds safely, and hunts for vulnerabilities across your networks, servers, web apps, APIs and source code then tells you, in plain language, what it found and how to fix it.**
 
 Self-hosted, so your logs and scan results never leave your infrastructure. No Nessus, Qualys or paid scanner required.
 
