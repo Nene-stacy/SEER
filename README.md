@@ -43,7 +43,7 @@ Self-hosted, so your logs and scan results never leave your infrastructure. No N
 
 ## Demo
 
-_
+> _Replace the line below with a short walkthrough of SEER — a scan running, an alert firing, the dashboard._
 
 <!--
   HOW TO ADD A VIDEO TO THIS README:
@@ -63,7 +63,7 @@ _A demo video will appear here._
 
 <div align="center">
 <!-- Screenshots: drop images in docs/img/ and reference them here. -->
-<!-- <em>Screenshots: dashboard · alerts · vulnerability findings — add to <code>docs/img/</code>.</em> -->
+<em>Screenshots: dashboard · alerts · vulnerability findings — add to <code>docs/img/</code>.</em>
 </div>
 
 ---
@@ -114,6 +114,7 @@ Install these before you start:
 
 - **Docker Engine with Compose v2.** On Windows or macOS, [Docker Desktop](https://www.docker.com/products/docker-desktop/) includes both. On Windows, Docker Desktop requires **WSL2** (Docker Desktop will prompt you to enable it if it isn't already).
 - **Git**, to clone the repository.
+- **Node.js 20.19+ or 22.12+** (with npm), to build the dashboard before starting SEER.
 - **4 CPU cores and 8 GB RAM minimum** for the core stack (API, database, frontend, scanning engines). Give Docker at least this much if you're on Docker Desktop, where resources are capped separately from the host.
 - **~10 GB free disk space** for images, the database and scan data; more if you expect a large volume of events or long-term retention.
 - **A reachable hostname or IP** for the machine SEER runs on (used for TLS and for agents/log shippers to reach it).
@@ -151,11 +152,14 @@ SEER_SITE_ADDRESS=<your hostname or the server IP>
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 
+# build the dashboard (needed once, and again after any frontend change)
+cd frontend && npm ci && npm run build && cd ..
+
 # start SEER
 docker compose up -d --build
 ```
 
-Open `https://<SEER_SITE_ADDRESS>`. Full steps — including creating the first administrator and optional components — are in [docs/02-install.md](docs/02-install.md).
+Open `https://<SEER_SITE_ADDRESS>` and choose **Create account**: enter your organization's name, your email and a password, and you are signed in as its administrator. Invite your team from Settings. After that first account, sign-up closes and people join by invitation, unless you set `SEER_ALLOW_SIGNUP=true` to let several companies sign up on one SEER. Full steps are in [docs/02-install.md](docs/02-install.md).
 
 ### AI features (optional)
 

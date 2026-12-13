@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Clock3, Plus, RefreshCw, Search, ShieldAlert, Zap } from "lucide-react";
+import { ArrowRight, Clock3, Plus, RefreshCw, Search, ShieldAlert, Zap } from "lucide-react";
 
 import type { Alert } from "../lib/api";
 import {
@@ -410,7 +410,11 @@ function IncidentDrawer({
             {responses.map((item) => (
               <li key={item.id}>
                 #{item.id} <strong>{readable(item.action_name)}</strong>{" "}
-                {typeof item.parameters?.ip === "string" && `→ ${item.parameters.ip} `}
+                {typeof item.parameters?.ip === "string" && (
+                  <span className="inline-icon-text">
+                    <ArrowRight size={13} aria-hidden="true" /> {item.parameters.ip}{" "}
+                  </span>
+                )}
                 <StatusBadge status={item.status} />{" "}
                 <span className="ui-muted">{item.source === "AUTOMATED" ? "automated" : "analyst"} · {timeAgo(item.requested_at)}</span>
               </li>

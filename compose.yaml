@@ -44,6 +44,11 @@ services:
       SEER_PROTECTED_NETWORKS: ${SEER_PROTECTED_NETWORKS:-}
       SEER_ALLOW_LOOPBACK_INTEGRATIONS: ${SEER_ALLOW_LOOPBACK_INTEGRATIONS:-false}
 
+      # Accounts: the first one is always allowed; more organizations can
+      # sign up from the landing page only when this is true.
+      SEER_ALLOW_SIGNUP: ${SEER_ALLOW_SIGNUP:-false}
+      SEER_SIGNUP_HOURLY_LIMIT: ${SEER_SIGNUP_HOURLY_LIMIT:-20}
+
       # Recognising known malware by fingerprint (see .env.example).
       SEER_MALWARE_HASHES: ${SEER_MALWARE_HASHES:-}
       SEER_MALWARE_HASHES_FILE: ${SEER_MALWARE_HASHES_FILE:-}
@@ -60,6 +65,10 @@ services:
 
     ports:
       - "127.0.0.1:8001:8000"
+    volumes:
+      # The built dashboard (run `npm run build` in frontend/ first).
+      # Served at /app — see backend/app/main.py.
+      - ./frontend/dist:/app/static/dashboard:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -83,6 +92,10 @@ services:
       - "${SEER_BIND_IP:?Set SEER_BIND_IP in root .env}:443:443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The public landing page (sign-up/sign-in entry point), served at
+      # the site's root. The dashboard it links to is served by the API
+      # container at /app.
+      - ./frontend/landing:/srv/landing:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

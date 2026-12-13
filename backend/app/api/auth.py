@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user
 from app.core.client_ip import get_client_ip
-from app.services import two_factor
+from app.services import signup, two_factor
 from app.core.security import (
     create_access_token,
     create_two_factor_challenge,
@@ -148,6 +148,25 @@ def login(
             detail="User account is inactive"
         )
 
+    # The password was right. If this account has a second step, that is
+    # all that has happened so far: the caller gets a short-lived marker
+    # saying so, not a session.
+    #
+    # Nothing is recorded as a successful sign-in yet. A success clears the
+    # account's failure count, so recording one here would let someone who
+    # has stolen the password re-enter it between rounds of guessing codes
+    # and never reach the limit. The success is recorded when the code is.
+    if user.totp_enabled and user.totp_secret:
+        purge_old_attempts(db)
+        db.commit()
+
+        return {
+            "two_factor_required": True,
+            "challenge": create_two_factor_challenge(
+                user.id, user.token_version or 0
+            ),
+        }
+
     record_attempt(db, email, ip_address, succeeded=True)
     record_audit(
         db,
@@ -160,17 +179,6 @@ def login(
     )
     purge_old_attempts(db)
     db.commit()
-
-    # The password was right. If this account has a second step, that is
-    # all that has happened so far: the caller gets a short-lived marker
-    # saying so, not a session.
-    if user.totp_enabled and user.totp_secret:
-        return {
-            "two_factor_required": True,
-            "challenge": create_two_factor_challenge(
-                user.id, user.token_version or 0
-            ),
-        }
 
     token = create_access_token(
         user_id=user.id,
@@ -233,8 +241,19 @@ def login_two_factor(
     if wait:
         raise _too_many_attempts(wait)
 
-    accepted = two_factor.verify_code(user.totp_secret, body.code)
+    step = two_factor.matching_step(user.totp_secret, body.code)
+
+    # Each code works once. One from the same 30-second period as the last
+    # sign-in, or earlier, has been used already: refuse it the same way
+    # as a wrong code.
+    if step is not None and user.totp_last_step is not None and step <= user.totp_last_step:
+        step = None
+
+    accepted = step is not None
     used_backup = False
+
+    if accepted:
+        user.totp_last_step = step
 
     if not accepted:
         accepted, remaining = two_factor.consume_backup_code(
@@ -286,6 +305,58 @@ def login_two_factor(
         # Said plainly: a backup code is one of a finite set, and running
         # out means being locked out.
         "backup_codes_remaining": len(user.totp_backup_codes or []) if used_backup else None,
+    }
+
+
+class SignupRequest(BaseModel):
+    organization_name: str = Field(min_length=1, max_length=200)
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
+
+
+@router.get("/signup")
+def signup_status(db: Session = Depends(get_db)) -> dict:
+    """Whether this SEER takes new accounts, so the form can say so first."""
+
+    return {
+        "open": signup.signup_open(db),
+        "first_install": signup.first_install(db),
+    }
+
+
+@router.post("/signup", status_code=status.HTTP_201_CREATED)
+def create_account(
+    payload: SignupRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    """
+    Create an organization and its first administrator, then sign them in.
+
+    Unauthenticated by nature. Who may use it is decided in
+    app.services.signup: the first account on a new install, and after that
+    only when the operator has opened sign-up.
+    """
+
+    try:
+        user = signup.create_account(
+            db,
+            organization_name=payload.organization_name,
+            email=payload.email,
+            password=payload.password,
+            ip_address=get_client_ip(request),
+        )
+    except signup.SignupError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.message)
+
+    return {
+        "access_token": create_access_token(
+            user_id=user.id,
+            organization_id=user.organization_id,
+            role=user.role,
+            token_version=user.token_version or 0,
+        ),
+        "token_type": "bearer",
     }
 
 
@@ -476,7 +547,9 @@ def confirm_two_factor(
             detail="Start the setup first.",
         )
 
-    if not two_factor.verify_code(current_user.totp_secret, body.code):
+    step = two_factor.matching_step(current_user.totp_secret, body.code)
+
+    if step is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
@@ -484,6 +557,9 @@ def confirm_two_factor(
                 "correct, then try the next code the app shows."
             ),
         )
+
+    # The code used to switch it on counts as used, like a sign-in.
+    current_user.totp_last_step = step
 
     codes = two_factor.new_backup_codes()
     current_user.totp_backup_codes = two_factor.hash_backup_codes(codes)

@@ -67,6 +67,16 @@ def enable(client, Session):
     return secret, codes, headers
 
 
+def next_code(secret):
+    """
+    The code the app shows next. Switching two-step sign-in on uses up the
+    current code, and each code works once, so signing in straight after
+    needs the following one, as it would for a real person.
+    """
+
+    return two_factor.current_code(secret, time.time() + two_factor.PERIOD)
+
+
 # --- the algorithm -------------------------------------------------------
 
 
@@ -146,7 +156,7 @@ def test_the_code_completes_the_sign_in(env):
 
     body = client.post("/api/v1/auth/login/two-factor",
                        json={"challenge": challenge,
-                             "code": two_factor.current_code(secret)}).json()
+                             "code": next_code(secret)}).json()
 
     assert "access_token" in body
 
@@ -253,7 +263,7 @@ def test_turning_it_off_needs_the_password(env):
     challenge = sign_in(client).json()["challenge"]
     token = client.post("/api/v1/auth/login/two-factor",
                         json={"challenge": challenge,
-                              "code": two_factor.current_code(secret)}).json()["access_token"]
+                              "code": next_code(secret)}).json()["access_token"]
     headers = {"Authorization": f"Bearer {token}"}
 
     refused = client.post("/api/v1/auth/two-factor/disable", headers=headers,
@@ -264,3 +274,108 @@ def test_turning_it_off_needs_the_password(env):
                            json={"password": PASSWORD})
     assert accepted.status_code == 200
     assert "access_token" in sign_in(client).json()
+
+
+# --- found in the sign-in penetration test --------------------------------
+
+
+def second_step(client, challenge, code, address):
+    return client.post("/api/v1/auth/login/two-factor",
+                       json={"challenge": challenge, "code": code},
+                       headers={"X-Forwarded-For": address})
+
+
+def test_a_used_code_cannot_sign_in_again(env):
+    # Seen over a shoulder or relayed by a phishing page, a code must not
+    # open a second session.
+    client, Session = env
+    secret, _, _ = enable(client, Session)
+    code = next_code(secret)
+
+    first = second_step(client, sign_in(client).json()["challenge"], code, "198.51.100.1")
+    replay = second_step(client, sign_in(client).json()["challenge"], code, "198.51.100.2")
+
+    assert first.status_code == 200
+    assert replay.status_code == 401
+
+
+def test_an_older_code_is_refused_after_a_newer_one(env):
+    client, Session = env
+    secret, _, _ = enable(client, Session)
+    now = time.time()
+    newer = two_factor.current_code(secret, now + two_factor.PERIOD)
+    older = two_factor.current_code(secret, now)
+
+    assert second_step(client, sign_in(client).json()["challenge"], newer, "198.51.100.3").status_code == 200
+    assert second_step(client, sign_in(client).json()["challenge"], older, "198.51.100.4").status_code == 401
+
+
+def test_the_code_that_switched_it_on_cannot_sign_in(env):
+    client, Session = env
+    secret, _, _ = enable(client, Session)
+
+    response = second_step(client, sign_in(client).json()["challenge"],
+                           two_factor.current_code(secret), "198.51.100.5")
+
+    assert response.status_code == 401
+
+
+def test_re_entering_the_password_does_not_reset_code_guessing(env):
+    # Someone with a stolen password signs in again before every few
+    # guesses, each time from a new address. The guesses must still add up.
+    client, Session = env
+    enable(client, Session)
+    checked = 0
+    blocked = False
+
+    for round_ in range(10):
+        step_one = client.post("/api/v1/auth/login",
+                               data={"username": "admin@a.test", "password": PASSWORD},
+                               headers={"X-Forwarded-For": f"192.0.2.{round_ * 10}"})
+
+        if step_one.status_code == 429:
+            blocked = True
+            break
+
+        challenge = step_one.json()["challenge"]
+
+        for guess in range(4):
+            response = second_step(client, challenge, f"{round_:03d}{guess:03d}",
+                                   f"192.0.2.{round_ * 10 + guess + 1}")
+            if response.status_code == 429:
+                blocked = True
+                break
+            checked += 1
+
+        if blocked:
+            break
+
+    assert blocked
+    assert checked <= 20
+
+
+def test_a_correct_password_alone_is_not_recorded_as_a_sign_in(env):
+    from app.models.audit_log import AuditLog
+
+    client, Session = env
+    enable(client, Session)
+    db = Session()
+    before = db.query(AuditLog).filter(AuditLog.action == "auth.sign_in").count()
+    db.close()
+
+    sign_in(client)
+
+    db = Session()
+    after = db.query(AuditLog).filter(AuditLog.action == "auth.sign_in").count()
+    db.close()
+    assert after == before
+
+
+def test_answers_carry_the_security_headers(env):
+    client, _ = env
+    headers = sign_in(client, password="wrong-password-1").headers
+
+    assert headers["X-Frame-Options"] == "DENY"
+    assert headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["Referrer-Policy"] == "no-referrer"

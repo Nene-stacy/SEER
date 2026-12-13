@@ -7,7 +7,6 @@ import { request, type Alert, type DetectionRule } from "./api";
 
 // ---------------------------------------------------------
 // Types
-// ---------------------------------------------------------
 
 export interface Organization {
   id: number;

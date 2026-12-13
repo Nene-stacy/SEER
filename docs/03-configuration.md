@@ -22,6 +22,13 @@ a variable that `compose.yaml` does not list yet, add it under
 | `SEER_ACME_EMAIL` | set with a public name to get a Let's Encrypt certificate |
 | `SEER_PUBLIC_URL` | the URL agents and links should use |
 
+## Accounts
+
+| Variable | Meaning |
+|----------|---------|
+| `SEER_ALLOW_SIGNUP` | let new organizations create accounts from the landing page after the first one (default `false`: the first account is always allowed, everyone else joins by invitation) |
+| `SEER_SIGNUP_HOURLY_LIMIT` | most new organizations allowed per hour when sign-up is open (default `20`) |
+
 ## Response safety
 
 | Variable | Meaning |

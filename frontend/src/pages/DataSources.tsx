@@ -34,6 +34,7 @@ import {
   connectionTestFor,
   type GuideContext,
 } from "./deviceGuides";
+import { confirmDialog } from "../components/Dialog";
 
 const CATEGORY_ICONS: Record<string, typeof Server> = {
   endpoints: Monitor,
@@ -350,10 +351,14 @@ export default function DataSourcesPage({
 
   async function rotateKey(target: DataSource) {
     if (
-      !window.confirm(
-        `Create a new key for "${target.name}"? The current key stops working immediately, ` +
-          "so update the device's configuration right after."
-      )
+      !(await confirmDialog({
+        title: `Create a new key for "${target.name}"?`,
+        message:
+          "The current key stops working immediately. Update the device's configuration " +
+          "with the new key right after, or SEER stops receiving its logs.",
+        confirmLabel: "Create new key",
+        danger: true,
+      }))
     ) {
       return;
     }
@@ -371,9 +376,14 @@ export default function DataSourcesPage({
   async function changeResponseMode(target: DataSource, mode: ResponseMode) {
     if (
       mode === "live" &&
-      !window.confirm(
-        `Let SEER act on "${target.name}" for real? Approved responses will block addresses, lock accounts or end sessions on that server.`
-      )
+      !(await confirmDialog({
+        title: `Let SEER act on "${target.name}" for real?`,
+        message:
+          "Approved and unattended responses will block addresses, lock accounts, end programs " +
+          "or isolate this machine. Switch back to practice mode at any time.",
+        confirmLabel: "Switch to live",
+        danger: true,
+      }))
     ) {
       return;
     }
@@ -388,9 +398,12 @@ export default function DataSourcesPage({
 
   async function revoke(target: DataSource) {
     if (
-      !window.confirm(
-        `Disconnect "${target.name}"? SEER keeps its history but stops accepting its logs.`
-      )
+      !(await confirmDialog({
+        title: `Disconnect "${target.name}"?`,
+        message: "SEER keeps everything it already received but stops accepting new logs from it.",
+        confirmLabel: "Disconnect",
+        danger: true,
+      }))
     ) {
       return;
     }
@@ -408,13 +421,16 @@ export default function DataSourcesPage({
     // undone, and because people reasonably expect "delete" to take the
     // logs with it.
     if (
-      !window.confirm(
-        `Remove "${target.name}" from SEER completely?\n\n` +
-          "Its key stops working and it disappears from this list. The events " +
-          "it already sent are kept — they are the record of what happened on " +
-          "your network. Any vulnerability assessment of this device is removed.\n\n" +
-          "Use Disconnect instead if the machine might come back."
-      )
+      !(await confirmDialog({
+        title: `Remove "${target.name}" from SEER completely?`,
+        message:
+          "Its key stops working and it disappears from this list. The events it already " +
+          "sent are kept, because they are the record of what happened on your network. " +
+          "Any vulnerability assessment of this device is removed.\n\n" +
+          "Use Disconnect instead if the machine might come back.",
+        confirmLabel: "Remove device",
+        danger: true,
+      }))
     ) {
       return;
     }
@@ -754,7 +770,7 @@ export default function DataSourcesPage({
             Don't see yours? Firewalls that send key=value syslog work with "Other firewall",
             and any system that can send JSON works with "Custom application".
           </p>
-          <button className="text-button" onClick={() => goTo(1)}>← Choose another category</button>
+          <button className="text-button icon-text-button" onClick={() => goTo(1)}><ArrowLeft size={14} aria-hidden="true" /> Choose another category</button>
         </section>
       )}
 
@@ -797,7 +813,7 @@ export default function DataSourcesPage({
           </div>
 
           <div className="ds-actions">
-            <button className="text-button" onClick={() => goTo(2)}>← Back</button>
+            <button className="text-button icon-text-button" onClick={() => goTo(2)}><ArrowLeft size={14} aria-hidden="true" /> Back</button>
             <button
               className="primary-button"
               disabled={!name.trim() || busy}

@@ -12,6 +12,7 @@ import {
   SuccessBanner,
 } from "../components/ui";
 import { errorText } from "../lib/format";
+import { confirmDialog } from "../components/Dialog";
 
 const ROLE_HELP: Record<string, string> = {
   ORG_ADMIN: "Everything, including users, data sources, policies and settings.",
@@ -141,8 +142,15 @@ export default function UsersPage({
                         {!self && (user.is_active ? (
                           <button
                             className="text-button ds-danger"
-                            onClick={() => {
-                              if (window.confirm(`Deactivate ${user.email}? They will no longer be able to sign in.`)) {
+                            onClick={async () => {
+                              if (
+                                await confirmDialog({
+                                  title: `Deactivate ${user.email}?`,
+                                  message: "They are signed out everywhere and can no longer sign in. Their history stays, and you can reactivate them later.",
+                                  confirmLabel: "Deactivate",
+                                  danger: true,
+                                })
+                              ) {
                                 void act(() => soc.deactivateUser(user.id), `${user.email} deactivated.`);
                               }
                             }}

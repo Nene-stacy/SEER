@@ -70,25 +70,39 @@ def current_code(secret: str, at: float | None = None) -> str:
     return _code_at(secret, int((at if at is not None else time.time()) // PERIOD))
 
 
-def verify_code(secret: str, code: str, at: float | None = None) -> bool:
-    """Whether this code matches, allowing for a little clock drift."""
+def matching_step(secret: str, code: str, at: float | None = None) -> int | None:
+    """
+    The 30-second period this code belongs to, or None if it matches none.
+
+    Knowing the period lets a sign-in refuse a code that has been used
+    already: a code seen over someone's shoulder, or relayed by a phishing
+    page, must not open a second session.
+    """
 
     cleaned = (code or "").strip().replace(" ", "").replace("-", "")
 
     if not cleaned.isdigit() or len(cleaned) != DIGITS:
-        return False
+        return None
 
     counter = int((at if at is not None else time.time()) // PERIOD)
+    found = None
 
     for step in range(-DRIFT_STEPS, DRIFT_STEPS + 1):
         expected = _code_at(secret, counter + step)
 
-        # Compared in constant time: a timing difference here leaks how
-        # much of a guessed code was right.
-        if expected and hmac.compare_digest(expected, cleaned):
-            return True
+        # Compared in constant time, and every period is checked even after
+        # a match, so timing reveals neither how much of a guess was right
+        # nor which period it matched.
+        if expected and hmac.compare_digest(expected, cleaned) and found is None:
+            found = counter + step
 
-    return False
+    return found
+
+
+def verify_code(secret: str, code: str, at: float | None = None) -> bool:
+    """Whether this code matches, allowing for a little clock drift."""
+
+    return matching_step(secret, code, at) is not None
 
 
 def provisioning_uri(secret: str, email: str, issuer: str = "SEER") -> str:

@@ -15,6 +15,7 @@ import {
   SuccessBanner,
 } from "../components/ui";
 import { errorText, readable, severityLabel } from "../lib/format";
+import { confirmDialog } from "../components/Dialog";
 
 const BLOCK_COMMANDS = ["!firewall-drop", "!host-deny", "!route-null", "!netsh.exe", "!route-null.exe", "!pf", "!ipfw", "!npf"];
 
@@ -89,7 +90,16 @@ export default function ResponsePoliciesPage({ isAdmin }: { isAdmin: boolean }) 
   }
 
   async function remove(policy: ResponsePolicy) {
-    if (!window.confirm(`Delete the ${readable(policy.action_name)} policy for "${policy.rule_name}"?`)) return;
+    if (
+      !(await confirmDialog({
+        title: "Delete this response policy?",
+        message: `SEER will stop running "${readable(policy.action_name)}" automatically for "${policy.rule_name}" alerts.`,
+        confirmLabel: "Delete policy",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
 
     try {
       await soc.deletePolicy(policy.id);

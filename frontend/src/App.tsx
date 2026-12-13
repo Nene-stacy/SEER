@@ -8,6 +8,7 @@ import {
   Bell,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Clock3,
   FileBarChart,
   FileSearch,
@@ -35,7 +36,7 @@ import {
   type User,
 } from "./lib/api";
 
-import AlertsPage from "./pages/Alerts";
+import AlertsPage, { type AlertView } from "./pages/Alerts";
 import DataSourcesPage from "./pages/DataSources";
 import EventsPage from "./pages/Events";
 import IncidentsPage from "./pages/Incidents";
@@ -146,6 +147,14 @@ function formatDate(value: string) {
     : date.toLocaleString();
 }
 
+/** 950 -> "950", 1727 -> "1.7k", 25300 -> "25k", 2100000 -> "2.1M". */
+function compactCount(value: number): string {
+  if (value < 1000) return String(value);
+  if (value < 10_000) return `${(Math.floor(value / 100) / 10).toString()}k`;
+  if (value < 1_000_000) return `${Math.floor(value / 1000)}k`;
+  return `${(Math.floor(value / 100_000) / 10).toString()}M`;
+}
+
 export default function App() {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -163,8 +172,12 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [organizationName, setOrganizationName] = useState("");
   const [pendingApprovals, setPendingApprovals] = useState(0);
+  // Events in the last 24 hours, for the sidebar. Null until first counted.
+  const [recentEvents, setRecentEvents] = useState<number | null>(null);
   // Bumped on every menu click, so clicking the current page reloads it.
   const [pageKey, setPageKey] = useState(0);
+  // What the Alerts page should show when opened from the Overview.
+  const [alertView, setAlertView] = useState<AlertView | undefined>(undefined);
 
   const canWrite = user?.role === "ORG_ADMIN" || user?.role === "ANALYST";
   const isAdmin = user?.role === "ORG_ADMIN";
@@ -180,6 +193,39 @@ export default function App() {
       .then((rows) => setPendingApprovals(rows.length))
       .catch(() => undefined);
   }, [user]);
+
+  // The Events badge: what arrived in the last day, without routine syslog,
+  // matching what the Events page shows by default. Counted again every
+  // minute and whenever the page changes, so it keeps moving as logs arrive.
+  useEffect(() => {
+    if (!user) return;
+
+    const count = () =>
+      api
+        .getEvents({ hours: 24, exclude_event_type: "syslog", limit: 1 })
+        .then((result) => setRecentEvents(result.total))
+        .catch(() => undefined);
+
+    void count();
+    const timer = window.setInterval(count, 60_000);
+
+    return () => window.clearInterval(timer);
+  }, [user, pageKey]);
+
+  // From the Overview straight into the list behind a number.
+  function showAlerts(view?: AlertView) {
+    setAlertView(view);
+    setActivePage("Alerts");
+    setPageKey((key) => key + 1);
+    window.scrollTo({ top: 0 });
+  }
+
+  function openPage(page: Page) {
+    setAlertView(undefined);
+    setActivePage(page);
+    setPageKey((key) => key + 1);
+    window.scrollTo({ top: 0 });
+  }
 
   async function loadAlerts() {
     setRefreshing(true);
@@ -214,6 +260,68 @@ export default function App() {
 
     return null;
   });
+
+  // Creating an account. /app/signup (the landing page's "Create account")
+  // opens straight on the form; the sign-in form links to it as well.
+  const [signingUp, setSigningUp] = useState(() =>
+    window.location.pathname.replace(/\/+$/, "").endsWith("/signup"),
+  );
+  const [signupOpen, setSignupOpen] = useState<boolean | null>(null);
+  const [firstInstall, setFirstInstall] = useState(false);
+  const [newOrganizationName, setNewOrganizationName] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+
+  useEffect(() => {
+    api
+      .signupStatus()
+      .then((status) => {
+        setSignupOpen(status.open);
+        setFirstInstall(status.first_install);
+      })
+      // An older backend without sign-up: treat it as closed.
+      .catch(() => setSignupOpen(false));
+  }, []);
+
+  function showSignIn() {
+    setSigningUp(false);
+    setError("");
+    window.history.replaceState({}, "", "/app/");
+  }
+
+  function showSignup() {
+    setSigningUp(true);
+    setError("");
+    window.history.replaceState({}, "", "/app/signup");
+  }
+
+  async function handleSignup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError("");
+
+    if (password !== confirmPassword) {
+      setError("The two passwords do not match.");
+      return;
+    }
+
+    setLoading(true);
+
+    try {
+      const result = await api.signup(newOrganizationName.trim(), username.trim(), password);
+      window.history.replaceState({}, "", "/app/");
+      setSigningUp(false);
+      setConfirmPassword("");
+      await finishSignIn(result.access_token ?? null);
+      setNotice(
+        "Your organization is ready. Start by adding a data source or a " +
+          "scan target, and invite your team from Settings.",
+      );
+    } catch (err) {
+      setAccessToken(null);
+      setError(err instanceof Error ? err.message : "Unable to create the account.");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   const [resetSent, setResetSent] = useState(false);
   const [challenge, setChallenge] = useState("");
@@ -339,6 +447,7 @@ export default function App() {
     ? (alertStats.by_severity["4"] ?? 0) + (alertStats.by_severity["5"] ?? 0)
     : highAlerts.length;
   const sourceCount = alertStats?.sources ?? new Set(alerts.map((a) => a.source)).size;
+  const topSource = Object.keys(alertStats?.by_source ?? {})[0];
   const acknowledgedCount =
     alertStats?.acknowledged ??
     alerts.filter((a) => a.status?.toUpperCase() === "ACKNOWLEDGED").length;
@@ -362,7 +471,7 @@ export default function App() {
         onDone={() => {
           // Clear the token from the address bar so a refresh or a shared
           // screenshot does not carry a used link around.
-          window.history.replaceState({}, "", "/");
+          window.history.replaceState({}, "", "/app/");
           setLinkScreen(null);
         }}
       />
@@ -423,6 +532,101 @@ export default function App() {
               Start again
             </button>
           </form>
+        ) : signingUp ? (
+          <form className="login-panel" onSubmit={handleSignup}>
+            <div className="login-brand">
+              <div className="brand-symbol">
+                <Shield size={27} />
+              </div>
+              <div>
+                <h1>SEER</h1>
+                <span>SECURITY OPERATIONS</span>
+              </div>
+            </div>
+
+            <div className="login-heading">
+              <h2>{signupOpen === false ? "New accounts are by invitation" : "Create your account"}</h2>
+              {signupOpen !== false && (
+                <p>
+                  {firstInstall
+                    ? "Set up your organization. You will be its administrator and can invite your team afterwards."
+                    : "Set up a new organization on this SEER. You will be its administrator."}
+                </p>
+              )}
+            </div>
+
+            {signupOpen === false ? (
+              <p className="login-intro">
+                This SEER does not take new sign-ups. Ask whoever runs it to
+                invite you, or sign in if you already have an account.
+              </p>
+            ) : (
+              <>
+                <label htmlFor="organization-name">Organization name</label>
+                <input
+                  id="organization-name"
+                  value={newOrganizationName}
+                  onChange={(event) => setNewOrganizationName(event.target.value)}
+                  autoComplete="organization"
+                  placeholder="e.g. Acme Ltd"
+                  maxLength={120}
+                  required
+                />
+
+                <label htmlFor="signup-email">Your work email</label>
+                <input
+                  id="signup-email"
+                  type="email"
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
+                  autoComplete="email"
+                  placeholder="you@company.com"
+                  required
+                />
+
+                <label htmlFor="signup-password">Password</label>
+                <input
+                  id="signup-password"
+                  type="password"
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  autoComplete="new-password"
+                  placeholder="At least 12 characters"
+                  minLength={12}
+                  required
+                />
+
+                <label htmlFor="signup-confirm">Confirm password</label>
+                <input
+                  id="signup-confirm"
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(event) => setConfirmPassword(event.target.value)}
+                  autoComplete="new-password"
+                  placeholder="Type it again"
+                  minLength={12}
+                  required
+                />
+
+                {error && <div className="error-message">{error}</div>}
+
+                <button
+                  className="primary-button login-button"
+                  disabled={loading || signupOpen === null}
+                >
+                  {loading ? "Creating your account..." : "Create account"}
+                </button>
+              </>
+            )}
+
+            <button type="button" className="link-button" onClick={showSignIn}>
+              Already have an account? Sign in
+            </button>
+
+            <p className="login-footer">
+              SEER · Security monitoring and response
+            </p>
+          </form>
         ) : (
         <form className="login-panel" onSubmit={handleLogin}>
           <div className="login-brand">
@@ -475,6 +679,14 @@ export default function App() {
           ) : (
             <button type="button" className="link-button" onClick={() => void requestReset()}>
               Forgot your password?
+            </button>
+          )}
+
+          {signupOpen && (
+            <button type="button" className="link-button" onClick={showSignup}>
+              {firstInstall
+                ? "First time here? Create your organization's account"
+                : "New to SEER? Create an account"}
             </button>
           )}
 
@@ -541,6 +753,7 @@ export default function App() {
                     className={`nav-item ${selected ? "nav-item-active" : ""}`}
                     onClick={() => {
                       setActivePage(item.name as Page);
+                      setAlertView(undefined);
                       setPageKey((key) => key + 1);
                       void loadAlerts();
                       setSidebarOpen(false);
@@ -548,6 +761,16 @@ export default function App() {
                   >
                     <Icon size={18} strokeWidth={1.8} />
                     <span>{item.name}</span>
+
+                    {item.name === "Events" && recentEvents !== null && recentEvents > 0 && (
+                      <span
+                        className="nav-count nav-count-muted"
+                        title={`${recentEvents.toLocaleString()} events in the last 24 hours`}
+                        aria-label={`${recentEvents.toLocaleString()} events in the last 24 hours`}
+                      >
+                        {compactCount(recentEvents)}
+                      </span>
+                    )}
 
                     {item.name === "Alerts" && openCount > 0 && (
                       <span className="nav-count">{openCount}</span>
@@ -662,6 +885,7 @@ export default function App() {
                   label="Total alerts"
                   value={totalAlertCount}
                   note="All alerts in SEER"
+                  onOpen={() => showAlerts()}
                 />
 
                 <MetricCard
@@ -670,6 +894,7 @@ export default function App() {
                   value={openCount}
                   note="Currently awaiting review"
                   accent="warning"
+                  onOpen={() => showAlerts({ status: "OPEN" })}
                 />
 
                 <MetricCard
@@ -678,13 +903,23 @@ export default function App() {
                   value={highCount}
                   note="Severity 4 and 5"
                   accent="danger"
+                  onOpen={() => showAlerts({ min_severity: 4 })}
                 />
 
                 <MetricCard
                   icon={<Network size={19} />}
                   label="Alert sources"
                   value={sourceCount}
-                  note="Distinct reporting sources"
+                  note={topSource ? `Most from ${topSource}` : "Distinct reporting sources"}
+                  onOpen={() => showAlerts(topSource ? { source: topSource } : undefined)}
+                />
+
+                <MetricCard
+                  icon={<Activity size={19} />}
+                  label="Events (24 h)"
+                  value={recentEvents ?? 0}
+                  note="Logs received in the last day"
+                  onOpen={() => openPage("Events")}
                 />
               </section>
 
@@ -705,7 +940,13 @@ export default function App() {
                         : 0;
 
                       return (
-                        <div className="severity-row" key={item.severity}>
+                        <button
+                          type="button"
+                          className="severity-row overview-link"
+                          key={item.severity}
+                          onClick={() => showAlerts({ severity: item.severity })}
+                          aria-label={`${item.count} ${item.label} alerts. Open them.`}
+                        >
                           <div className="severity-label">
                             <span className={`severity-dot severity-${item.severity}`} />
                             <span>{item.label}</span>
@@ -719,7 +960,7 @@ export default function App() {
                           </div>
 
                           <strong>{item.count}</strong>
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
@@ -735,18 +976,30 @@ export default function App() {
                   </div>
 
                   <div className="status-summary">
-                    <div className="status-number">
+                    <button
+                      type="button"
+                      className="status-number overview-link"
+                      onClick={() => showAlerts({ status: "OPEN" })}
+                    >
                       <strong>{openCount}</strong>
                       <span>Open</span>
-                    </div>
-                    <div className="status-number">
+                    </button>
+                    <button
+                      type="button"
+                      className="status-number overview-link"
+                      onClick={() => showAlerts({ status: "ACKNOWLEDGED" })}
+                    >
                       <strong>{acknowledgedCount}</strong>
                       <span>Acknowledged</span>
-                    </div>
-                    <div className="status-number">
+                    </button>
+                    <button
+                      type="button"
+                      className="status-number overview-link"
+                      onClick={() => showAlerts({ status: "RESOLVED" })}
+                    >
                       <strong>{resolvedCount}</strong>
                       <span>Resolved</span>
-                    </div>
+                    </button>
                   </div>
 
                   <div className="status-note">
@@ -764,20 +1017,25 @@ export default function App() {
                   </div>
                   <button
                     className="text-button"
-                    onClick={() => setActivePage("Alerts")}
+                    onClick={() => showAlerts()}
                   >
                     View all alerts
                   </button>
                 </div>
 
-                <AlertTable alerts={alerts.slice(0, 8)} />
+                <AlertTable alerts={alerts.slice(0, 8)} onOpen={(id) => showAlerts({ openId: id })} />
               </section>
             </>
           )}
 
           <div key={pageKey} className="page-body">
           {activePage === "Alerts" && (
-            <AlertsPage canWrite={canWrite} onChanged={() => void loadAlerts()} />
+            <AlertsPage
+              canWrite={canWrite}
+              isAdmin={isAdmin}
+              initial={alertView}
+              onChanged={() => void loadAlerts()}
+            />
           )}
 
           {activePage === "Incidents" && <IncidentsPage canWrite={canWrite} />}
@@ -836,24 +1094,36 @@ function MetricCard({
   value,
   note,
   accent = "",
+  onOpen,
 }: {
   icon: React.ReactNode;
   label: string;
   value: number;
   note: string;
   accent?: string;
+  /** Opens the list behind the number. */
+  onOpen?: () => void;
 }) {
-  return (
-    <div className="metric-card">
+  const body = (
+    <>
       <div className={`metric-icon ${accent}`}>{icon}</div>
       <p>{label}</p>
-      <strong>{value}</strong>
+      <strong>{value.toLocaleString()}</strong>
       <span>{note}</span>
-    </div>
+    </>
+  );
+
+  if (!onOpen) return <div className="metric-card">{body}</div>;
+
+  return (
+    <button type="button" className="metric-card metric-card-link" onClick={onOpen} aria-label={`${label}: ${value}. Open.`}>
+      {body}
+      <ChevronRight size={16} className="metric-card-arrow" aria-hidden="true" />
+    </button>
   );
 }
 
-function AlertTable({ alerts }: { alerts: Alert[] }) {
+function AlertTable({ alerts, onOpen }: { alerts: Alert[]; onOpen?: (id: number) => void }) {
   if (alerts.length === 0) {
     return (
       <div className="empty-state">
@@ -879,7 +1149,22 @@ function AlertTable({ alerts }: { alerts: Alert[] }) {
 
         <tbody>
           {alerts.map((alert) => (
-            <tr key={alert.id}>
+            <tr
+              key={alert.id}
+              className={onOpen ? "overview-row" : undefined}
+              onClick={onOpen ? () => onOpen(alert.id) : undefined}
+              tabIndex={onOpen ? 0 : undefined}
+              onKeyDown={
+                onOpen
+                  ? (event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onOpen(alert.id);
+                      }
+                    }
+                  : undefined
+              }
+            >
               <td className="alert-title-cell">
                 <strong>{alert.title}</strong>
                 <span>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ListOrdered, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ListOrdered, Pencil, Plus, RefreshCw, RotateCcw, ShieldCheck, Trash2, X } from "lucide-react";
 
 import {
   soc,
@@ -12,6 +12,7 @@ import {
 } from "../lib/soc";
 import { Empty, ErrorBanner, Field, Modal, SuccessBanner } from "../components/ui";
 import { errorText, readable, severityLabel } from "../lib/format";
+import { confirmDialog } from "../components/Dialog";
 
 // What each run status means, in words an analyst can act on. CONTINUED is
 // the one that matters: the steps ran and the attacker kept going.
@@ -99,6 +100,26 @@ const EMPTY_STEP: PlaybookStep = {
   auto_execute: false,
 };
 
+function blankDraft() {
+  return {
+    name: "",
+    description: "",
+    rule_name: "*",
+    match_rules: "",
+    match_techniques: "",
+    minimum_severity: 4,
+    verify_minutes: 10,
+    steps: [EMPTY_STEP],
+  };
+}
+
+function splitList(value: string): string[] {
+  return value
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
   const [playbooks, setPlaybooks] = useState<Playbook[]>([]);
   const [runs, setRuns] = useState<PlaybookRun[]>([]);
@@ -109,14 +130,12 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const [draft, setDraft] = useState({
-    name: "",
-    description: "",
-    rule_name: "*",
-    minimum_severity: 4,
-    verify_minutes: 10,
-    steps: [EMPTY_STEP],
-  });
+  // The playbook being changed, or null when the form makes a new one.
+  const [editing, setEditing] = useState<Playbook | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState("");
+
+  const [draft, setDraft] = useState(blankDraft());
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -149,29 +168,91 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
     void load();
   }, [load]);
 
+  function startNew() {
+    setEditing(null);
+    setDraft(blankDraft());
+    setFormError("");
+    setCreating(true);
+  }
+
+  function startEdit(playbook: Playbook) {
+    setEditing(playbook);
+    setDraft({
+      name: playbook.name,
+      description: playbook.description ?? "",
+      rule_name: playbook.rule_name ?? "",
+      match_rules: (playbook.match_rules ?? []).join(", "),
+      match_techniques: (playbook.match_techniques ?? []).join(", "),
+      minimum_severity: playbook.minimum_severity,
+      verify_minutes: playbook.verify_minutes,
+      steps: playbook.steps.length ? playbook.steps.map((step) => ({ ...step })) : [EMPTY_STEP],
+    });
+    setFormError("");
+    setCreating(true);
+  }
+
+  function closeForm() {
+    setCreating(false);
+    setEditing(null);
+    setFormError("");
+  }
+
   async function save() {
     setError("");
+    setFormError("");
+    setSaving(true);
+
+    const body = {
+      name: draft.name.trim(),
+      description: draft.description.trim(),
+      rule_name: draft.rule_name.trim(),
+      match_rules: splitList(draft.match_rules),
+      match_techniques: splitList(draft.match_techniques).map((item) => item.toUpperCase()),
+      minimum_severity: draft.minimum_severity,
+      verify_minutes: draft.verify_minutes,
+      steps: draft.steps.filter((step) => step.action),
+    };
 
     try {
-      await soc.createPlaybook({
-        ...draft,
-        enabled: false,
-        steps: draft.steps.filter((step) => step.action),
-      });
-      setCreating(false);
-      setDraft({
-        name: "",
-        description: "",
-        rule_name: "*",
-        minimum_severity: 4,
-        verify_minutes: 10,
-        steps: [EMPTY_STEP],
-      });
-      setSuccess("Playbook created. It stays off until you enable it.");
+      if (editing) {
+        await soc.updatePlaybook(editing.id, body);
+        setSuccess(
+          editing.built_in
+            ? `Changes to "${body.name}" saved. Restore SEER's version at any time with the restore button.`
+            : `Changes to "${body.name}" saved.`,
+        );
+      } else {
+        await soc.createPlaybook({ ...body, enabled: false });
+        setSuccess("Playbook created. It stays off until you enable it.");
+      }
+
+      closeForm();
       await load();
     } catch (err) {
-      setError(errorText(err, "Something went wrong."));
+      // Shown inside the form, so the person sees why and keeps their edits.
+      setFormError(errorText(err, "The playbook could not be saved."));
+    } finally {
+      setSaving(false);
     }
+  }
+
+  function moveStep(index: number, offset: -1 | 1) {
+    setDraft((current) => {
+      const steps = [...current.steps];
+      const target = index + offset;
+
+      if (target < 0 || target >= steps.length) return current;
+
+      [steps[index], steps[target]] = [steps[target], steps[index]];
+      return { ...current, steps };
+    });
+  }
+
+  function removeStep(index: number) {
+    setDraft((current) => ({
+      ...current,
+      steps: current.steps.length > 1 ? current.steps.filter((_, position) => position !== index) : [EMPTY_STEP],
+    }));
   }
 
   async function toggle(playbook: Playbook) {
@@ -180,10 +261,14 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
     // Turning a playbook on means SEER may act on real alerts, so confirm it.
     if (
       !playbook.enabled &&
-      !window.confirm(
-        `Enable "${playbook.name}"? SEER will run these ${playbook.steps.length} ` +
-          "step(s) on matching alerts from now on."
-      )
+      !(await confirmDialog({
+        title: `Turn on "${playbook.name}"?`,
+        message:
+          `From now on SEER runs its ${playbook.steps.length} ` +
+          `step${playbook.steps.length === 1 ? "" : "s"} on matching alerts. ` +
+          "Steps marked \"runs unattended\" happen straight away; the rest wait for approval.",
+        confirmLabel: "Turn on",
+      }))
     ) {
       return;
     }
@@ -197,7 +282,18 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
   }
 
   async function remove(playbook: Playbook) {
-    if (!window.confirm(`Delete "${playbook.name}"?`)) return;
+    if (
+      !(await confirmDialog({
+        title: `Delete "${playbook.name}"?`,
+        message: playbook.built_in
+          ? "This is one of SEER's built-in playbooks. You can add it back later from \"Removed built-in playbooks\"."
+          : "This playbook and its steps are deleted. Past runs stay in the history.",
+        confirmLabel: "Delete playbook",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
 
     try {
       await soc.deletePlaybook(playbook.id);
@@ -208,7 +304,16 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
   }
 
   async function restoreDefault(playbook: Playbook) {
-    if (!window.confirm(`Put "${playbook.name}" back the way SEER ships it? Your changes to it are lost.`)) return;
+    if (
+      !(await confirmDialog({
+        title: `Restore SEER's version of "${playbook.name}"?`,
+        message: "Your changes to this playbook are replaced by the version SEER ships with.",
+        confirmLabel: "Restore",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
     setError("");
 
     try {
@@ -245,14 +350,12 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
   }
 
   return (
-    <div className="ev-page">
+    <div className="ev-page playbook-page">
       <div className="ui-section-head">
         <div>
-          <h2>Playbooks</h2>
           <p className="ui-muted">
-            Several response actions in order, then a check on whether the attack
-            actually stopped. SEER comes with a playbook for each kind of attack it
-            detects, mapped to MITRE ATT&amp;CK and the OWASP Top 10, and switched on.
+            SEER comes with a playbook for each kind of attack it detects, mapped to
+            MITRE ATT&amp;CK and the OWASP Top 10, and switched on.
             Steps marked "runs unattended" happen at once; the rest wait for one
             click of approval. Change any of them, or add your own: a playbook you
             write for a rule always takes precedence.
@@ -263,7 +366,7 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
             <RefreshCw size={15} /> Refresh
           </button>
           {isAdmin && (
-            <button className="primary-button" onClick={() => setCreating(true)}>
+            <button className="primary-button" onClick={startNew}>
               <Plus size={15} /> New playbook
             </button>
           )}
@@ -280,9 +383,9 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
           text="A playbook answers one kind of alert with several actions in order, then watches whether the attacker carried on."
         />
       ) : (
-        <div className="ui-wrap">
+        <div className="playbook-list">
           {playbooks.map((playbook) => (
-            <div className="panel ev-panel" key={playbook.id}>
+            <div className="panel ev-panel playbook-card" key={playbook.id}>
               <div className="ui-section-head">
                 <div>
                   <h3>
@@ -324,7 +427,16 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
                       )}
                       <button
                         className="icon-button"
+                        title="Edit"
+                        aria-label={`Edit ${playbook.name}`}
+                        onClick={() => startEdit(playbook)}
+                      >
+                        <Pencil size={15} />
+                      </button>
+                      <button
+                        className="icon-button"
                         title="Delete"
+                        aria-label={`Delete ${playbook.name}`}
                         onClick={() => void remove(playbook)}
                       >
                         <Trash2 size={15} />
@@ -357,9 +469,9 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
       {isAdmin && removed.length > 0 && (
         <>
           <h3 className="ui-section-title">Removed built-in playbooks</h3>
-          <div className="ui-wrap">
+          <div className="playbook-list">
             {removed.map((entry) => (
-              <div className="panel ev-panel" key={entry.key}>
+              <div className="panel ev-panel playbook-card" key={entry.key}>
                 <div className="ui-section-head">
                   <div>
                     <h3>{entry.name}</h3>
@@ -385,12 +497,12 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
           text="A run appears here the first time an alert matches an enabled playbook."
         />
       ) : (
-        <div className="ui-wrap">
+        <div className="playbook-list">
           {runs.map((run) => {
             const status = RUN_STATUS[run.status] ?? { label: run.status, tone: "neutral" };
 
             return (
-              <div className="panel ev-panel" key={run.id}>
+              <div className="panel ev-panel playbook-card" key={run.id}>
                 <div className="ui-section-head">
                   <div>
                     <h3>
@@ -421,23 +533,31 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
 
       {creating && (
         <Modal
-          title="New playbook"
-          onClose={() => setCreating(false)}
+          title={editing ? `Edit "${editing.name}"` : "New playbook"}
+          onClose={closeForm}
           footer={
             <>
-              <button className="secondary-button" onClick={() => setCreating(false)}>
+              <button className="secondary-button" onClick={closeForm}>
                 Cancel
               </button>
               <button
                 className="primary-button"
-                disabled={!draft.name || !draft.steps.some((step) => step.action)}
+                disabled={saving || !draft.name.trim() || !draft.steps.some((step) => step.action)}
                 onClick={() => void save()}
               >
-                Create
+                {saving ? "Saving…" : editing ? "Save changes" : "Create"}
               </button>
             </>
           }
         >
+          {editing?.built_in && (
+            <p className="ui-muted playbook-form-note">
+              This is one of SEER's built-in playbooks. Your changes take effect at once, and
+              you can put SEER's version back at any time.
+            </p>
+          )}
+          {formError && <ErrorBanner message={formError} />}
+
           <Field label="Name">
             <input
               className="ui-input"
@@ -454,11 +574,38 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
             />
           </Field>
 
-          <Field label="Detection rule" hint="Use * for any rule.">
+          <Field
+            label="Detection rule"
+            hint="One exact rule name. Use * for any rule. Leave empty when the fields below say what it answers."
+          >
             <input
               className="ui-input"
               value={draft.rule_name}
               onChange={(event) => setDraft({ ...draft, rule_name: event.target.value })}
+            />
+          </Field>
+
+          <Field
+            label="Also answers these rules"
+            hint="Comma-separated. * matches anything, for example persistence:* or web:sql injection."
+          >
+            <input
+              className="ui-input"
+              value={draft.match_rules}
+              placeholder="e.g. persistence:*, malware:known hash"
+              onChange={(event) => setDraft({ ...draft, match_rules: event.target.value })}
+            />
+          </Field>
+
+          <Field
+            label="And alerts tagged with these ATT&CK techniques"
+            hint="Comma-separated technique IDs. Covers new detections SEER adds later."
+          >
+            <input
+              className="ui-input"
+              value={draft.match_techniques}
+              placeholder="e.g. T1110, T1547"
+              onChange={(event) => setDraft({ ...draft, match_techniques: event.target.value })}
             />
           </Field>
 
@@ -489,11 +636,15 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
                 setDraft({ ...draft, verify_minutes: Number(event.target.value) })
               }
             >
-              {[0, 5, 10, 30, 60].map((value) => (
-                <option key={value} value={value}>
-                  {value === 0 ? "Do not check" : `${value} minutes`}
-                </option>
-              ))}
+              {/* The playbook's own value is always offered, so editing one set
+                  to an unusual length never silently changes it. */}
+              {[...new Set([0, 5, 10, 15, 30, 60, draft.verify_minutes])]
+                .sort((a, b) => a - b)
+                .map((value) => (
+                  <option key={value} value={value}>
+                    {value === 0 ? "Do not check" : `${value} minutes`}
+                  </option>
+                ))}
             </select>
           </Field>
 
@@ -502,10 +653,41 @@ export default function PlaybooksPage({ isAdmin }: { isAdmin: boolean }) {
 
             return (
               <Field key={index} label={`Step ${index + 1}`}>
+                <div className="playbook-step-tools">
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title="Move up"
+                    aria-label={`Move step ${index + 1} up`}
+                    disabled={index === 0}
+                    onClick={() => moveStep(index, -1)}
+                  >
+                    <ArrowUp size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title="Move down"
+                    aria-label={`Move step ${index + 1} down`}
+                    disabled={index === draft.steps.length - 1}
+                    onClick={() => moveStep(index, 1)}
+                  >
+                    <ArrowDown size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title="Remove step"
+                    aria-label={`Remove step ${index + 1}`}
+                    onClick={() => removeStep(index)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
                 <select
                   className="ui-select"
                   value={step.action}
-                  onChange={(event) => setStep(index, { action: event.target.value, auto_execute: false })}
+                  onChange={(event) => setStep(index, { action: event.target.value, auto_execute: false, parameters: {} })}
                 >
                   <option value="">Choose an action…</option>
                   {actions.map((item) => (
