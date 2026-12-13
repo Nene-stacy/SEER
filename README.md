@@ -39,34 +39,6 @@ Self-hosted, so your logs and scan results never leave your infrastructure. No N
 - [Security](#security)
 - [License](#license)
 
----
-
-## Demo
-
-_
-
-<!--
-  HOW TO ADD A VIDEO TO THIS README:
-  1) Open this README on github.com and click the pencil (Edit) button.
-  2) Drag an .mp4, .mov or .webm file (under 100 MB) onto the editor.
-     GitHub uploads it to its own CDN and inserts a line like:
-        https://github.com/<user>/<repo>/assets/XXXX/your-video.mp4
-     That URL renders as an inline video player on the README page.
-  3) Commit. The player appears for everyone — no YouTube needed.
-
-  Prefer YouTube? Use a thumbnail that links to the video instead:
-     [![Watch the demo](docs/img/demo-thumb.png)](https://youtu.be/VIDEO_ID)
--->
-
-<!-- Paste your GitHub-uploaded video URL on the next line: -->
-_A demo video will appear here._
-
-<div align="center">
-<!-- Screenshots: drop images in docs/img/ and reference them here. -->
-<!-- <em>Screenshots: dashboard · alerts · vulnerability findings — add to <code>docs/img/</code>.</em> -->
-</div>
-
----
 
 ## Why SEER
 
