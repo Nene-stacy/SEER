@@ -42,7 +42,7 @@ Self-hosted, so your logs and scan results never leave your infrastructure. No N
 
 ## Why SEER
 
-Most security tools assume you already have a security team to run them. SEER is built for the organizations that don't — the ones shipping products to market who need to know their systems are watched and their software is checked *before* something goes wrong. It does the work a junior SOC and a vulnerability scanner would, autonomously, and hands you a named, prioritised list a developer or a pen tester can act on.
+Most security tools assume you already have a security team to run them. SEER is built for the organizations that don't the ones shipping products to market who need to know their systems are watched and their software is checked *before* something goes wrong. It does the work a junior SOC and a vulnerability scanner would, autonomously, and hands you a named, prioritised list a developer or a pen tester can act on.
 
 > Built so that an organization without a security team can handle security as though it had one.
 
