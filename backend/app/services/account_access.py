@@ -190,6 +190,40 @@ def send_reset(db: Session, user: User) -> str | None:
     return send_email(user.email, "Reset your SEER password", body)
 
 
+def reset_for_admin(
+    db: Session,
+    user: User,
+    requested_by: str,
+) -> tuple[str | None, str | None]:
+    """
+    A password-reset link an administrator asked for on someone's behalf.
+
+    Emailed to the person when email works. Returns (error, link), the link
+    only when sending failed, the same way invitations work: on a SEER with
+    no mail server, someone who forgot their password otherwise has no way
+    back in at all.
+    """
+
+    if _too_many_requests(db, user.id):
+        return ("Too many links have been made for this account in the last hour.", None)
+
+    token = issue_token(db, user, "RESET")
+    link = _link("RESET", token)
+    hours = int(RESET_LIFETIME.total_seconds() // 3600)
+
+    body = (
+        f"{requested_by} asked SEER for a new password link for your account.\n\n"
+        "Choose a new password here:\n\n"
+        f"{link}\n\n"
+        f"The link works once and expires in {hours} hour{'s' if hours != 1 else ''}. "
+        "Setting a new password signs you out everywhere else."
+    )
+
+    error = send_email(user.email, "Choose a new SEER password", body)
+
+    return (error, link if error else None)
+
+
 def consume_token(db: Session, purpose: str, token: str) -> User | None:
     """
     Check a link and mark it used. Returns the person, or None.

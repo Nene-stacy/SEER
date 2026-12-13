@@ -58,6 +58,10 @@ class User(Base):
     # that period or earlier is refused, so each code works only once.
     totp_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
+    # Set when an administrator removed this person from the organization.
+    # The row stays so the history of what they did still points somewhere.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     token_version: Mapped[int] = mapped_column(
         Integer,
         nullable=False,

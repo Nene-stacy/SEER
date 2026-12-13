@@ -23,24 +23,24 @@
 2. Create a `.env` file in the project root:
 
    ```ini
-   POSTGRES_DB=seer
-   POSTGRES_USER=seer
-   POSTGRES_PASSWORD=<a long random password>
-   SECRET_KEY=<a long random string>
-   INTEGRATION_ENCRYPTION_KEY=<a Fernet key, see below>
    SEER_BIND_IP=<the address SEER should listen on, e.g. 0.0.0.0 or a LAN IP>
    SEER_SITE_ADDRESS=<seer.example.com, or the server's IP>
    ```
 
-   Generate the two secrets:
+   No secrets go in it. On first start the `secrets` service generates the
+   database password, the key that signs sign-ins and the key that encrypts
+   stored credentials, and keeps them in the `seer_secrets` Docker volume.
+   They are created once and never replaced.
 
-   ```bash
-   python -c "import secrets; print(secrets.token_urlsafe(48))"
-   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-   ```
+   Back that volume up together with the database (`./backup.sh` does
+   both). Losing it loses the encryption key, and stored integration
+   credentials can then not be read again.
 
-   Keep `INTEGRATION_ENCRYPTION_KEY` safe. It encrypts stored credentials;
-   if you lose it they cannot be read again.
+   **Upgrading an install that keeps its secrets in `.env`:** leave them
+   there for the first start. SEER copies them into the volume rather than
+   generating new ones, because the database was created with that password
+   and your credentials are encrypted with that key. Once SEER is running,
+   you can remove them from `.env`.
 
 3. Build the dashboard, then start everything. The dashboard is built once
    on the host (Node.js 20.19+ or 22.12+), and again after any frontend change.
@@ -92,6 +92,7 @@ data lives in the `seer_postgres_data` volume and is not touched by a rebuild.
 | Local AI | run Ollama; set `OLLAMA_BASE_URL`, `OLLAMA_MODEL`; set `AI_ENABLED=true` |
 | OWASP ZAP | run a ZAP daemon; set `SEER_ZAP_URL` and `SEER_ZAP_API_KEY` |
 | Live NVD lookups | set `NVD_API_KEY` (free from NIST) |
-| Email / SMS alerts | `SMTP_*` / `SMS_*` variables, see [Configuration](03-configuration.md) |
+| Email (invitations, password resets, alerts) | `SEER_PUBLIC_URL` and `SMTP_*`; see [the README](../README.md#email-optional). Without it, SEER shows invitation and reset links for an admin to pass on |
+| SMS alerts | `SMS_*` variables, see [Configuration](03-configuration.md) |
 
 Nmap is already inside the SEER image; nothing to install.

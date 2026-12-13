@@ -11,10 +11,23 @@ Migrations run automatically before the API starts.
 
 ## Backups
 
-`backup.sh` in the project root backs up the database. Run it from cron and
-copy the result off the server. Also keep a copy of your `.env`, in
-particular `INTEGRATION_ENCRYPTION_KEY`, in a safe place. Without it stored
-credentials cannot be decrypted.
+`backup.sh` in the project root backs up the database and SEER's generated
+keys (the `seer_secrets` volume), plus `.env` if there is one. Run it from
+cron and copy the results off the server. The database and the keys belong
+together: without the encryption key, stored credentials cannot be decrypted.
+
+On Windows, run it from Git Bash or WSL.
+
+Moving SEER to a new machine: restore the keys first, **before SEER has
+ever started there**, then the database. (If SEER started first, its new
+database was created with a freshly generated password that the restored
+keys do not match. In that case remove the new, empty database volume with
+`docker compose down -v` and do it in this order.)
+
+```bash
+./backup.sh restore-secrets backups/seer-<date>.secrets.tar.gz   # also starts SEER
+./backup.sh restore backups/seer-<date>.sql.gz
+```
 
 ## Health
 

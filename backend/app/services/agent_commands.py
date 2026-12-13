@@ -113,7 +113,9 @@ def _signing_key() -> Ed25519PrivateKey:
     else:
         # Works out of the box; set SEER_COMMAND_SIGNING_KEY to rotate it
         # independently of SECRET_KEY.
-        secret = os.getenv("SECRET_KEY", "")
+        from app.core import secret_store
+
+        secret = secret_store.get("secret_key") or ""
         seed = hashlib.sha256(b"seer-command-signing-v1|" + secret.encode()).digest()
 
     return Ed25519PrivateKey.from_private_bytes(seed)

@@ -18,7 +18,6 @@ import {
   RefreshCw,
   Settings,
   ListOrdered,
-  Shield,
   ShieldAlert,
   ShieldCheck,
   ScanSearch,
@@ -54,6 +53,7 @@ import UsersPage from "./pages/Users";
 import { soc } from "./lib/soc";
 
 import "./App.css";
+import SeerLogo from "./components/SeerLogo";
 
 type Page =
   | "Overview"
@@ -489,7 +489,7 @@ export default function App() {
           <form className="login-panel" onSubmit={handleTwoFactor}>
             <div className="login-brand">
               <div className="brand-symbol">
-                <Shield size={27} />
+                <SeerLogo size={32} />
               </div>
               <div>
                 <h1>SEER</h1>
@@ -536,7 +536,7 @@ export default function App() {
           <form className="login-panel" onSubmit={handleSignup}>
             <div className="login-brand">
               <div className="brand-symbol">
-                <Shield size={27} />
+                <SeerLogo size={32} />
               </div>
               <div>
                 <h1>SEER</h1>
@@ -631,7 +631,7 @@ export default function App() {
         <form className="login-panel" onSubmit={handleLogin}>
           <div className="login-brand">
             <div className="brand-symbol">
-              <Shield size={27} />
+              <SeerLogo size={32} />
             </div>
             <div>
               <h1>SEER</h1>
@@ -712,7 +712,7 @@ export default function App() {
       <aside className={`sidebar ${sidebarOpen ? "sidebar-open" : ""}`}>
         <div className="sidebar-brand">
           <div className="brand-symbol">
-            <Shield size={23} />
+            <SeerLogo size={28} />
           </div>
           <div>
             <h1>SEER</h1>

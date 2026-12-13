@@ -77,6 +77,14 @@ COPY --from=agent-build /dist ./agent/dist
 RUN addgroup --system seer \
     && adduser --system --ingroup seer seer
 
+# Where SEER keeps the secrets it generates on first start (a volume is
+# mounted here; see the "secrets" service in compose.yaml). Created here and
+# owned by seer, so a new volume starts out writable by SEER and by no one
+# else. Traversable by others, because the database reads its password here.
+RUN mkdir -p /run/seer-secrets \
+    && chown seer:seer /run/seer-secrets \
+    && chmod 755 /run/seer-secrets
+
 USER seer
 
 EXPOSE 8000

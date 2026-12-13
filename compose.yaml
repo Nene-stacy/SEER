@@ -1,14 +1,39 @@
 ﻿
 services:
+  # Runs once, before anything else: creates any of SEER's secrets that do
+  # not exist yet (database password, sign-in key, encryption key) in the
+  # seer_secrets volume, so nobody has to generate them by hand or keep them
+  # in .env. A value already in .env is copied rather than replaced, so an
+  # existing install keeps working. Never replaces a secret once made.
+  # Back the seer_secrets volume up with the database: see docs/08-operations.md.
+  secrets:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["python", "-m", "app.core.secret_store", "init"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      SECRET_KEY: ${SECRET_KEY:-}
+      INTEGRATION_ENCRYPTION_KEY: ${INTEGRATION_ENCRYPTION_KEY:-}
+    volumes:
+      - seer_secrets:/run/seer-secrets
+    restart: "no"
+
   db:
     image: postgres:17
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in the root .env}
-      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in the root .env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the root .env}
+      POSTGRES_DB: ${POSTGRES_DB:-seer}
+      POSTGRES_USER: ${POSTGRES_USER:-seer}
+      # Read from the generated secret. Postgres uses it only when it creates
+      # a new database; an existing one keeps the password it was made with.
+      POSTGRES_PASSWORD_FILE: /run/seer-secrets/postgres_password
     volumes:
       - seer_postgres_data:/var/lib/postgresql/data
+      - seer_secrets:/run/seer-secrets:ro
+    depends_on:
+      secrets:
+        condition: service_completed_successfully
     healthcheck:
       test:
         - CMD-SHELL
@@ -23,7 +48,12 @@ services:
       dockerfile: Dockerfile
     command: ["alembic", "upgrade", "head"]
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      # The database address is built from these and the stored password.
+      POSTGRES_DB: ${POSTGRES_DB:-seer}
+      POSTGRES_USER: ${POSTGRES_USER:-seer}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - seer_secrets:/run/seer-secrets:ro
     depends_on:
       db:
         condition: service_healthy
@@ -35,9 +65,14 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in the root .env}
-      INTEGRATION_ENCRYPTION_KEY: ${INTEGRATION_ENCRYPTION_KEY:?Set INTEGRATION_ENCRYPTION_KEY in the root .env}
+      # Secrets come from the seer_secrets volume (generated on first start).
+      # Anything set in .env still takes precedence, so older installs and
+      # deliberate rotation keep working.
+      POSTGRES_DB: ${POSTGRES_DB:-seer}
+      POSTGRES_USER: ${POSTGRES_USER:-seer}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      SECRET_KEY: ${SECRET_KEY:-}
+      INTEGRATION_ENCRYPTION_KEY: ${INTEGRATION_ENCRYPTION_KEY:-}
 
       # SOAR safety: comma-separated IPs/CIDRs SEER must never block
       # (gateways, DNS, jump hosts, SOC workstations).
@@ -48,6 +83,35 @@ services:
       # sign up from the landing page only when this is true.
       SEER_ALLOW_SIGNUP: ${SEER_ALLOW_SIGNUP:-false}
       SEER_SIGNUP_HOURLY_LIMIT: ${SEER_SIGNUP_HOURLY_LIMIT:-20}
+
+      # The address people open from an email or a copied link. Invitation,
+      # password-reset and alert links are built from it.
+      SEER_PUBLIC_URL: ${SEER_PUBLIC_URL:-}
+
+      # Email and SMS (see .env.example). Without these SEER cannot send
+      # invitations, password resets or alerts, and shows links instead.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+      SMS_PROVIDER: ${SMS_PROVIDER:-none}
+      SMS_API_KEY: ${SMS_API_KEY:-}
+      SMS_SENDER: ${SMS_SENDER:-SEER}
+      SMS_USERNAME: ${SMS_USERNAME:-}
+      SMS_BASE_URL: ${SMS_BASE_URL:-}
+      NOTIFY_MINIMUM_SEVERITY: ${NOTIFY_MINIMUM_SEVERITY:-3}
+      NOTIFY_MAX_PER_HOUR: ${NOTIFY_MAX_PER_HOUR:-12}
+
+      # How long data is kept, and which alerts the AI reads.
+      SEER_EVENT_RETENTION_DAYS: ${SEER_EVENT_RETENTION_DAYS:-90}
+      SEER_DELIVERY_RETENTION_DAYS: ${SEER_DELIVERY_RETENTION_DAYS:-180}
+      SEER_COMMAND_RETENTION_DAYS: ${SEER_COMMAND_RETENTION_DAYS:-90}
+      AI_MINIMUM_SEVERITY: ${AI_MINIMUM_SEVERITY:-1}
+
+      # Optional: live vulnerability lookups from NIST.
+      NVD_API_KEY: ${NVD_API_KEY:-}
 
       # Recognising known malware by fingerprint (see .env.example).
       SEER_MALWARE_HASHES: ${SEER_MALWARE_HASHES:-}
@@ -66,6 +130,7 @@ services:
     ports:
       - "127.0.0.1:8001:8000"
     volumes:
+      - seer_secrets:/run/seer-secrets:ro
       # The built dashboard (run `npm run build` in frontend/ first).
       # Served at /app — see backend/app/main.py.
       - ./frontend/dist:/app/static/dashboard:ro
@@ -147,6 +212,9 @@ services:
 
 volumes:
   seer_postgres_data:
+  # SEER's generated secrets. Back this up with the database: losing it loses
+  # the key that decrypts stored integration credentials.
+  seer_secrets:
   caddy_data:
   caddy_config:
   ollama_models:

@@ -27,6 +27,7 @@ Self-hosted, so your logs and scan results never leave your infrastructure. No N
   - [Vulnerability assessment](#vulnerability-assessment)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
+  - [Email (optional)](#email-optional)
   - [AI features (optional)](#ai-features-optional)
 - [Architecture](#architecture)
 - [Documentation](#documentation)
@@ -107,23 +108,16 @@ git clone https://github.com/Nene-stacy/SEER.git
 cd SEER
 ```
 
-Create `.env` in the project root:
+Create `.env` in the project root with where SEER should be reachable:
 
 ```ini
-POSTGRES_DB=seer
-POSTGRES_USER=seer
-POSTGRES_PASSWORD=<long random password>
-SECRET_KEY=<long random string>
-INTEGRATION_ENCRYPTION_KEY=<Fernet key>
 SEER_BIND_IP=0.0.0.0
 SEER_SITE_ADDRESS=<your hostname or the server IP>
 ```
 
-```bash
-# generate the secrets
-python -c "import secrets; print(secrets.token_urlsafe(48))"
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+No passwords or keys go in `.env`. On first start SEER generates its own (the database password, the key that signs sign-ins, and the key that encrypts stored credentials) and keeps them in a Docker volume of their own, `seer_secrets`. Back that volume up with the database; `./backup.sh` does both.
 
+```bash
 # build the dashboard (needed once, and again after any frontend change)
 cd frontend && npm ci && npm run build && cd ..
 
@@ -131,7 +125,30 @@ cd frontend && npm ci && npm run build && cd ..
 docker compose up -d --build
 ```
 
-Open `https://<SEER_SITE_ADDRESS>` and choose **Create account**: enter your organization's name, your email and a password, and you are signed in as its administrator. Invite your team from Settings. After that first account, sign-up closes and people join by invitation, unless you set `SEER_ALLOW_SIGNUP=true` to let several companies sign up on one SEER. Full steps are in [docs/02-install.md](docs/02-install.md).
+Open `https://<SEER_SITE_ADDRESS>` and choose **Create account**: enter your organization's name, your email and a password, and you are signed in as its administrator. Invite your team from **Users**. After that first account, sign-up closes and people join by invitation, unless you set `SEER_ALLOW_SIGNUP=true` to let several companies sign up on one SEER. Full steps are in [docs/02-install.md](docs/02-install.md).
+
+### Email (optional)
+
+SEER runs fully without email. Email only changes how links reach people:
+
+| | With email set up | Without email |
+|---|---|---|
+| Inviting a user | SEER emails them the invitation | You get the link on screen, with a **Copy** button, and pass it on yourself |
+| Forgotten password | **Forgot your password?** emails a reset link | An admin opens **Users**, chooses **Reset password**, and passes the link on |
+| Alert notifications | Sent by email (and SMS, if set up) | Not sent; alerts are in the dashboard |
+
+To turn it on, give SEER a mailbox to send from. This is SEER's own sender address, set once by whoever runs the server, not the admin's or the users' email. Use a dedicated address such as `seer@yourcompany.com`, not a personal inbox. Add to `.env`:
+
+```ini
+SEER_PUBLIC_URL=https://<SEER_SITE_ADDRESS>   # the address in links people open
+SMTP_HOST=smtp.yourprovider.com
+SMTP_PORT=587
+SMTP_USERNAME=seer@yourcompany.com
+SMTP_PASSWORD=<the mailbox's password or app password>
+SMTP_FROM=seer@yourcompany.com
+```
+
+Then run `docker compose up -d --force-recreate api`. Gmail works for testing (it needs an [app password](https://myaccount.google.com/apppasswords) and limits how many emails a day it sends). For a company, use your own mail provider (Microsoft 365, Google Workspace) or a sending service such as Brevo, Mailgun or Amazon SES.
 
 ### AI features (optional)
 

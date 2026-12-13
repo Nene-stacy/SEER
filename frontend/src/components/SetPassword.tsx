@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Shield } from "lucide-react";
 
 import ThemeToggle from "./ThemeToggle";
 import { soc } from "../lib/soc";
 import { errorText } from "../lib/format";
+import SeerLogo from "./SeerLogo";
 
 /**
  * The screen an invitation or reset link opens.
@@ -58,7 +58,7 @@ export default function SetPassword({
       <div className="login-panel">
         <div className="login-brand">
           <div className="brand-symbol">
-            <Shield size={27} />
+            <SeerLogo size={32} />
           </div>
           <div>
             <h1>SEER</h1>

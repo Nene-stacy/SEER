@@ -9,10 +9,20 @@ a variable that `compose.yaml` does not list yet, add it under
 
 | Variable | Meaning |
 |----------|---------|
-| `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD` | the database |
-| `SECRET_KEY` | signs sign-in tokens |
-| `INTEGRATION_ENCRYPTION_KEY` | Fernet key that encrypts stored credentials |
 | `SEER_BIND_IP` | address the HTTPS port is published on |
+
+## Secrets (generated, not set)
+
+SEER generates these on first start and stores them in the `seer_secrets`
+volume. Set one in `.env` only to bring it over from an older install or to
+rotate it; a value set there is used instead of the stored one.
+
+| Variable | Meaning |
+|----------|---------|
+| `POSTGRES_PASSWORD` | the database password (used when the database is first created) |
+| `SECRET_KEY` | signs sign-in tokens; changing it signs everyone out |
+| `INTEGRATION_ENCRYPTION_KEY` | Fernet key that encrypts stored credentials; changing it makes them unreadable |
+| `POSTGRES_DB`, `POSTGRES_USER` | database and user names, both `seer` by default |
 
 ## Network and certificates
 
@@ -20,7 +30,7 @@ a variable that `compose.yaml` does not list yet, add it under
 |----------|---------|
 | `SEER_SITE_ADDRESS` | comma-separated names/IPs SEER answers on (default `seer.home.arpa`) |
 | `SEER_ACME_EMAIL` | set with a public name to get a Let's Encrypt certificate |
-| `SEER_PUBLIC_URL` | the URL agents and links should use |
+| `SEER_PUBLIC_URL` | the address people open from an email, e.g. `https://seer.example.com`; invitation, reset and alert links are built from it |
 
 ## Accounts
 
