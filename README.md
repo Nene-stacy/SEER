@@ -9,7 +9,7 @@
 [![Docker](https://img.shields.io/badge/runs%20on-Docker%20Compose-2496ED.svg)](#quick-start)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 
-**SEER watches your systems for attacks, responds safely, and hunts for vulnerabilities across your networks, servers, web apps, APIs and source code — then tells you, in plain language, what it found and how to fix it.**
+**SEER watches your systems for attacks, responds safely, and hunts for vulnerabilities across your networks, servers, web apps, APIs and source code then tells you, in plain language, what it found and how to fix it.**
 
 Self-hosted, so your logs and scan results never leave your infrastructure. No Nessus, Qualys or paid scanner required.
 
@@ -39,38 +39,10 @@ Self-hosted, so your logs and scan results never leave your infrastructure. No N
 - [Security](#security)
 - [License](#license)
 
----
-
-## Demo
-
-> _Replace the line below with a short walkthrough of SEER — a scan running, an alert firing, the dashboard._
-
-<!--
-  HOW TO ADD A VIDEO TO THIS README:
-  1) Open this README on github.com and click the pencil (Edit) button.
-  2) Drag an .mp4, .mov or .webm file (under 100 MB) onto the editor.
-     GitHub uploads it to its own CDN and inserts a line like:
-        https://github.com/<user>/<repo>/assets/XXXX/your-video.mp4
-     That URL renders as an inline video player on the README page.
-  3) Commit. The player appears for everyone — no YouTube needed.
-
-  Prefer YouTube? Use a thumbnail that links to the video instead:
-     [![Watch the demo](docs/img/demo-thumb.png)](https://youtu.be/VIDEO_ID)
--->
-
-<!-- Paste your GitHub-uploaded video URL on the next line: -->
-_A demo video will appear here._
-
-<div align="center">
-<!-- Screenshots: drop images in docs/img/ and reference them here. -->
-<em>Screenshots: dashboard · alerts · vulnerability findings — add to <code>docs/img/</code>.</em>
-</div>
-
----
 
 ## Why SEER
 
-Most security tools assume you already have a security team to run them. SEER is built for the organizations that don't — the ones shipping products to market who need to know their systems are watched and their software is checked *before* something goes wrong. It does the work a junior SOC and a vulnerability scanner would, autonomously, and hands you a named, prioritised list a developer or a pen tester can act on.
+Most security tools assume you already have a security team to run them. SEER is built for the organizations that don't the ones shipping products to market who need to know their systems are watched and their software is checked *before* something goes wrong. It does the work a junior SOC and a vulnerability scanner would, autonomously, and hands you a named, prioritised list a developer or a pen tester can act on.
 
 > Built so that an organization without a security team can handle security as though it had one.
 
@@ -79,7 +51,7 @@ Most security tools assume you already have a security team to run them. SEER is
 | | |
 |---|---|
 | **Watch — SIEM** | Collects logs from Linux and Windows hosts, firewalls, web servers, email platforms and the SEER agent. Detects brute force, suspicious logins, port scans, phishing, malware behaviour and network attacks, and groups related alerts into a single incident. |
-| **Respond — SOAR** | Investigates, enriches, notifies and — with approval — contains: block an IP, lock an account, end a session. Actions are limited, reversible, approved where destructive, and fully audited. |
+| **Respond — SOAR** | Investigates, enriches, notifies and with approval contains: block an IP, lock an account, end a session. Actions are limited, reversible, approved where destructive, and fully audited. |
 | **Find weaknesses** | Scans networks, servers, web apps, APIs and source code on its own, ranks findings by what matters to *your* organization, and explains each fix. |
 
 ### Monitoring (SIEM)
