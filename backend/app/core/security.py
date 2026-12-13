@@ -1,4 +1,3 @@
-import os
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -8,13 +7,11 @@ from pwdlib import PasswordHash
 
 load_dotenv()
 
+from app.core import secret_store  # noqa: E402  (after load_dotenv, so .env is read first)
 
-SECRET_KEY = os.getenv("SECRET_KEY")
 
-if not SECRET_KEY:
-    raise RuntimeError(
-        "SECRET_KEY is not set in the environment"
-    )
+# From the environment if set, otherwise the key generated on first start.
+SECRET_KEY = secret_store.require("secret_key")
 
 
 ALGORITHM = "HS256"

@@ -7,6 +7,7 @@ import { request, type Alert, type DetectionRule } from "./api";
 
 // ---------------------------------------------------------
 // Types
+// ---------------------------------------------------------
 
 export interface Organization {
   id: number;
@@ -462,6 +463,14 @@ export const soc = {
     request<UserSummary>("/users/", { method: "POST", ...json(body) }),
   setUserRole: (id: number, role: string) =>
     request<UserSummary>(`/users/${id}/role`, { method: "PATCH", ...json({ role }) }),
+  resetLink: (id: number) =>
+    request<{ email_sent: boolean; reset_link?: string; detail: string }>(`/users/${id}/reset-link`, {
+      method: "POST",
+    }),
+  removeUser: (id: number) =>
+    request<{ removed: boolean; outcome: "deleted" | "removed"; detail: string }>(`/users/${id}`, {
+      method: "DELETE",
+    }),
   deactivateUser: (id: number) =>
     request<UserSummary>(`/users/${id}/deactivate`, { method: "PATCH" }),
   reactivateUser: (id: number) =>

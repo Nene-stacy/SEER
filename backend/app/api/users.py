@@ -12,8 +12,9 @@ from app.models.user import User
 from pydantic import BaseModel, Field
 
 from app.schemas.users import UserCreate, UserSummary
-from app.services.account_access import INVITE_LIFETIME, send_invite
+from app.services.account_access import INVITE_LIFETIME, reset_for_admin, send_invite
 from app.services.audit import record_audit
+from app.services import user_removal
 
 
 router = APIRouter(
@@ -30,7 +31,9 @@ def list_users(
     return (
         db.query(User)
         .filter(
-            User.organization_id == current_user.organization_id
+            User.organization_id == current_user.organization_id,
+            # Removed people stay in the database for the history, not here.
+            User.removed_at.is_(None),
         )
         .order_by(User.id)
         .all()
@@ -168,7 +171,12 @@ class RoleChange(BaseModel):
 def _org_user(db: Session, organization_id: int, user_id: int) -> User:
     target = (
         db.query(User)
-        .filter(User.id == user_id, User.organization_id == organization_id)
+        .filter(
+            User.id == user_id,
+            User.organization_id == organization_id,
+            # A removed person cannot be reactivated, promoted or reset.
+            User.removed_at.is_(None),
+        )
         .first()
     )
 
@@ -378,3 +386,103 @@ def invite_user(
         "email_sent": True,
         "detail": f"An invitation was sent to {email}.",
     }
+
+
+@router.post("/{user_id}/reset-link")
+def password_reset_link(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(ORG_ADMIN)),
+) -> dict:
+    """
+    Give someone in this organization a link to choose a new password.
+
+    Emailed to them when this SEER can send email. Otherwise the link is
+    returned so the administrator can pass it on, because without a mail
+    server "Forgot your password?" can reach nobody. The administrator
+    never sees or sets the password itself.
+    """
+
+    target = _org_user(db, current_user.organization_id, user_id)
+
+    if not target.is_active:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "That account is not active. Reactivate it first, or invite them again.",
+        )
+
+    error, link = reset_for_admin(db, target, requested_by=current_user.email)
+
+    if error and link is None:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, error)
+
+    record_audit(
+        db=db,
+        tenant_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        action="PASSWORD_RESET_LINK",
+        target_type="user",
+        target_id=str(target.id),
+        details={"email": target.email, "email_sent": error is None},
+    )
+    db.commit()
+
+    if error is None:
+        return {"email_sent": True, "detail": f"A link to choose a new password was emailed to {target.email}."}
+
+    return {
+        "email_sent": False,
+        "reset_link": link,
+        "detail": (
+            f"Email is not set up on this SEER, so send this link to {target.email} yourself. "
+            "It works once and expires in an hour."
+        ),
+    }
+
+
+@router.delete("/{user_id}")
+def remove_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(ORG_ADMIN)),
+) -> dict:
+    """
+    Remove someone from the organization for good.
+
+    Someone with no history is deleted; anyone else is emptied and hidden so
+    the record of what they did stays intact. See app.services.user_removal.
+    """
+
+    if user_id == current_user.id:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "You cannot remove your own account. Ask another administrator.",
+        )
+
+    target = _org_user(db, current_user.organization_id, user_id)
+
+    if (
+        target.role == ORG_ADMIN
+        and target.is_active
+        and _other_active_admins(db, current_user.organization_id, target.id) == 0
+    ):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This is the organization's only active administrator. Make someone else an administrator first.",
+        )
+
+    email = target.email
+    outcome = user_removal.remove(db, target)
+
+    record_audit(
+        db=db,
+        tenant_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        action="USER_REMOVED",
+        target_type="user",
+        target_id=str(user_id),
+        details={"email": email, "outcome": outcome},
+    )
+    db.commit()
+
+    return {"removed": True, "outcome": outcome, "detail": f"{email} has been removed."}

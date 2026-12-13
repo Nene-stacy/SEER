@@ -3752,3 +3752,124 @@ button {
     transform: none;
   }
 }
+
+/* An invitation link to pass on by hand */
+.invite-link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--blue-110);
+  border-radius: 8px;
+  background: var(--blue-13);
+}
+
+.invite-link-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.invite-link-text strong {
+  font-size: 13px;
+}
+
+.invite-link-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.invite-link-row .ui-input {
+  flex: 1;
+  min-width: 0;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 12px;
+}
+
+.invite-link-row .primary-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .invite-link-row {
+    flex-wrap: wrap;
+  }
+}
+
+/* Users: one row of clearly separate actions */
+.user-actions-head,
+.user-actions-cell {
+  text-align: right;
+}
+
+.user-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.user-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--blue-128);
+  background: transparent;
+  border: 1px solid var(--blue-47);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.user-action:hover,
+.user-action:focus-visible {
+  color: var(--blue-147);
+  background: var(--blue-31);
+  border-color: var(--blue-110);
+}
+
+/* Calm at rest, red only when pointed at, so the table does not shout. */
+.user-action-danger:hover,
+.user-action-danger:focus-visible {
+  color: var(--red-10);
+  background: var(--red-3);
+  border-color: var(--red-8);
+}
+
+.user-actions-none {
+  font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .user-actions-head,
+  .user-actions-cell {
+    text-align: left;
+  }
+
+  .user-actions {
+    justify-content: flex-start;
+  }
+}
+
+/* SEER's mark in the same cyan as the landing page; a deeper cyan on light
+   backgrounds so it stays clear. */
+/* Scoped to the theme, so it is not overridden by index.css (loaded later). */
+[data-theme="dark"] .brand-symbol {
+  color: #71c1eb;
+}
+
+[data-theme="light"] .brand-symbol {
+  color: #2b86b4;
+}

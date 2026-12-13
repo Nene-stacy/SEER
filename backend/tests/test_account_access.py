@@ -457,3 +457,158 @@ def test_a_successful_email_does_not_expose_the_link(env, mail):
 
     assert response.json()["email_sent"] is True
     assert "invite_link" not in response.json()
+
+
+# ---- a reset link an administrator asks for ---------------------------------
+
+
+def test_without_email_an_admin_gets_a_reset_link_to_pass_on(env, monkeypatch):
+    client, headers, login, Session = env
+    monkeypatch.setattr(account_access, "send_email", lambda *args: "Email is not configured.")
+    session = Session()
+    analyst = session.query(User).filter(User.email == "analyst@a.test").one()
+    analyst_id = analyst.id
+    session.close()
+
+    response = client.post(f"/api/v1/users/{analyst_id}/reset-link", headers=headers("org_admin@a.test"))
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["email_sent"] is False and "/app/reset-password?token=" in body["reset_link"]
+
+    # The link works, and the old password stops working.
+    used = client.post("/api/v1/auth/reset-password", json={
+        "token": body["reset_link"].split("token=")[1], "password": NEW_PASSWORD,
+    })
+    assert used.status_code == 200
+    assert login("analyst@a.test").status_code == 401
+    assert login("analyst@a.test", NEW_PASSWORD).status_code == 200
+
+
+def test_with_email_the_reset_link_goes_to_the_person_not_the_admin(env, mail):
+    client, headers, _, Session = env
+    session = Session()
+    analyst_id = session.query(User).filter(User.email == "analyst@a.test").one().id
+    session.close()
+
+    body = client.post(f"/api/v1/users/{analyst_id}/reset-link", headers=headers("org_admin@a.test")).json()
+
+    assert body["email_sent"] is True and "reset_link" not in body
+    assert mail[-1][0] == "analyst@a.test"
+
+
+def test_only_an_admin_of_the_same_organization_can_ask(env, mail):
+    client, headers, _, Session = env
+    session = Session()
+    theirs = session.query(User).filter(User.email == "analyst@b.test").one().id
+    ours = session.query(User).filter(User.email == "analyst@a.test").one().id
+    session.close()
+
+    assert client.post(f"/api/v1/users/{theirs}/reset-link", headers=headers("org_admin@a.test")).status_code == 404
+    assert client.post(f"/api/v1/users/{ours}/reset-link", headers=headers("analyst@a.test")).status_code == 403
+
+
+# ---- removing someone -------------------------------------------------------
+
+
+def user_id(Session, email):
+    session = Session()
+    try:
+        return session.query(User).filter(User.email == email).one().id
+    finally:
+        session.close()
+
+
+def test_an_invitation_never_accepted_is_deleted_outright(env, mail):
+    client, headers, _, Session = env
+    admin = headers("org_admin@a.test")
+    client.post("/api/v1/users/invite", headers=admin, json={"email": "new@a.test", "role": "VIEWER"})
+    new_id = user_id(Session, "new@a.test")
+
+    body = client.delete(f"/api/v1/users/{new_id}", headers=admin).json()
+
+    assert body["outcome"] == "deleted"
+    session = Session()
+    assert session.get(User, new_id) is None
+    assert session.query(AccountToken).filter(AccountToken.user_id == new_id).count() == 0
+    session.close()
+
+
+def test_someone_with_history_is_removed_but_their_history_stays(env, mail):
+    from app.models.audit_log import AuditLog
+
+    client, headers, login, Session = env
+    analyst_token = headers("analyst@a.test")  # signing in leaves history
+    analyst_id = user_id(Session, "analyst@a.test")
+    admin = headers("org_admin@a.test")
+
+    body = client.delete(f"/api/v1/users/{analyst_id}", headers=admin).json()
+    assert body["outcome"] == "removed"
+
+    session = Session()
+    row = session.get(User, analyst_id)
+    assert row is not None and row.removed_at is not None and not row.is_active
+    assert row.email.endswith("@removed.invalid")
+    assert session.query(AuditLog).filter(AuditLog.actor_user_id == analyst_id).count() > 0
+    removal = session.query(AuditLog).filter(AuditLog.action == "USER_REMOVED").one()
+    assert removal.details["email"] == "analyst@a.test"
+    session.close()
+
+    # Gone from the list, cannot sign in, and their open session ends.
+    emails = [u["email"] for u in client.get("/api/v1/users/", headers=admin).json()]
+    assert "analyst@a.test" not in emails and not any("removed.invalid" in e for e in emails)
+    assert login("analyst@a.test").status_code == 401
+    assert client.get("/api/v1/auth/me", headers=analyst_token).status_code in (401, 403)
+
+
+def test_a_removed_address_can_be_invited_again(env, mail):
+    client, headers, _, Session = env
+    admin = headers("org_admin@a.test")
+    headers("analyst@a.test")
+    client.delete(f"/api/v1/users/{user_id(Session, 'analyst@a.test')}", headers=admin)
+
+    again = client.post("/api/v1/users/invite", headers=admin, json={"email": "analyst@a.test", "role": "ANALYST"})
+
+    assert again.status_code == 201
+
+
+def test_a_removed_person_cannot_be_brought_back_or_changed(env, mail):
+    client, headers, _, Session = env
+    admin = headers("org_admin@a.test")
+    headers("analyst@a.test")
+    analyst_id = user_id(Session, "analyst@a.test")
+    client.delete(f"/api/v1/users/{analyst_id}", headers=admin)
+
+    assert client.patch(f"/api/v1/users/{analyst_id}/reactivate", headers=admin).status_code == 404
+    assert client.post(f"/api/v1/users/{analyst_id}/reset-link", headers=admin).status_code == 404
+    assert client.delete(f"/api/v1/users/{analyst_id}", headers=admin).status_code == 404
+
+
+def test_nobody_removes_themselves(env, mail):
+    # Whoever removes an administrator is an active administrator, so the
+    # organization always keeps one. Removing yourself is the one way to
+    # leave it with none, and it is refused.
+    client, headers, _, Session = env
+    admin = headers("org_admin@a.test")
+    admin_id = user_id(Session, "org_admin@a.test")
+
+    assert client.delete(f"/api/v1/users/{admin_id}", headers=admin).status_code == 400
+
+
+def test_one_administrator_can_remove_another(env, mail):
+    client, headers, _, Session = env
+    admin = headers("org_admin@a.test")
+    admin_id = user_id(Session, "org_admin@a.test")
+    analyst_id = user_id(Session, "analyst@a.test")
+    client.patch(f"/api/v1/users/{analyst_id}/role", headers=admin, json={"role": "ORG_ADMIN"})
+
+    assert client.delete(f"/api/v1/users/{admin_id}", headers=headers("analyst@a.test")).status_code == 200
+
+
+def test_only_admins_of_the_same_organization_remove_people(env, mail):
+    client, headers, _, Session = env
+    theirs = user_id(Session, "analyst@b.test")
+    ours = user_id(Session, "org_admin@a.test")
+
+    assert client.delete(f"/api/v1/users/{theirs}", headers=headers("org_admin@a.test")).status_code == 404
+    assert client.delete(f"/api/v1/users/{ours}", headers=headers("analyst@a.test")).status_code == 403

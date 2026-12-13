@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Plus, RefreshCw, Users } from "lucide-react";
+import { Check, Copy, Plus, RefreshCw, Users, X } from "lucide-react";
 
 import { soc, type Organization, type UserSummary } from "../lib/soc";
 import {
@@ -21,6 +21,15 @@ const ROLE_HELP: Record<string, string> = {
 };
 
 
+/**
+ * The server gives a path such as /app/accept-invite?token=… when it has not
+ * been told its own address (SEER_PUBLIC_URL). The browser knows it, so the
+ * link is completed here and can be sent as it is.
+ */
+function fullLink(link: string): string {
+  return link.startsWith("/") ? `${window.location.origin}${link}` : link;
+}
+
 export default function UsersPage({
   isAdmin,
   currentUserId,
@@ -34,6 +43,10 @@ export default function UsersPage({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  // A link to pass on by hand, when SEER could not email it.
+  const [inviteLink, setInviteLink] = useState("");
+  const [linkKind, setLinkKind] = useState<"invite" | "reset">("invite");
+  const [copied, setCopied] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -66,10 +79,95 @@ export default function UsersPage({
     }
   }
 
+
+
+  async function removeUser(user: UserSummary) {
+    if (
+      !(await confirmDialog({
+        title: `Remove ${user.email} from the organization?`,
+        message:
+          "They can never sign in again and disappear from this list. What they already did " +
+          "(approvals, notes, closed incidents) stays in the history as a removed user, and " +
+          "any open incidents they were handling go back to the team.\n\n" +
+          "To stop someone signing in only for a while, use Deactivate instead. You can invite " +
+          "the same address again later.",
+        confirmLabel: "Remove",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+
+    // A link shown for this person must not stay on screen once they are gone.
+    setInviteLink("");
+    await act(() => soc.removeUser(user.id), `${user.email} has been removed.`);
+  }
+  async function resetPassword(user: UserSummary) {
+    if (
+      !(await confirmDialog({
+        title: `Reset ${user.email}'s password?`,
+        message:
+          "They get a link to choose a new password themselves; you never see it. Their " +
+          "current password keeps working until they use the link, and using it signs " +
+          "them out everywhere else.",
+        confirmLabel: "Create reset link",
+      }))
+    ) {
+      return;
+    }
+
+    setError("");
+    setSuccess("");
+
+    try {
+      const result = await soc.resetLink(user.id);
+      setSuccess(result.detail);
+      setInviteLink(result.reset_link ? fullLink(result.reset_link) : "");
+      setLinkKind("reset");
+      setCopied(false);
+    } catch (err) {
+      setError(errorText(err, "Could not create a reset link."));
+    }
+  }
   return (
     <div className="ev-page">
       <ErrorBanner message={error} />
       <SuccessBanner message={success} />
+      {inviteLink && (
+        <div className="invite-link-card" role="group" aria-label="Invitation link">
+          <div className="invite-link-text">
+            <strong>
+                {linkKind === "invite" ? "Send this invitation link to them yourself" : "Send this password link to them yourself"}
+              </strong>
+            <span>
+              Email is not set up on this SEER. Anyone with this link can set the account's password, so send it only to that
+              person, by a channel you trust. It works once and expires in{" "}
+              {linkKind === "invite" ? "7 days" : "an hour"}.
+            </span>
+          </div>
+          <div className="invite-link-row">
+            <input
+              className="ui-input"
+              readOnly
+              value={inviteLink}
+              aria-label="Invitation link"
+              onFocus={(event) => event.target.select()}
+            />
+            <button
+              className="primary-button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(inviteLink).then(() => setCopied(true));
+              }}
+            >
+              {copied ? <Check size={15} /> : <Copy size={15} />}
+              {copied ? "Copied" : "Copy link"}
+            </button>
+            <button className="icon-button" aria-label="Hide the link" onClick={() => setInviteLink("")}>
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {organization && (
         <section className="panel ev-panel">
@@ -111,7 +209,7 @@ export default function UsersPage({
                   <th>User</th>
                   <th>Role</th>
                   <th>Status</th>
-                  <th />
+                  <th className="user-actions-head">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -138,30 +236,58 @@ export default function UsersPage({
                         </select>
                       </td>
                       <td><StatusBadge status={user.is_active ? "ACTIVE" : "INACTIVE"} /></td>
-                      <td>
-                        {!self && (user.is_active ? (
-                          <button
-                            className="text-button ds-danger"
-                            onClick={async () => {
-                              if (
-                                await confirmDialog({
-                                  title: `Deactivate ${user.email}?`,
-                                  message: "They are signed out everywhere and can no longer sign in. Their history stays, and you can reactivate them later.",
-                                  confirmLabel: "Deactivate",
-                                  danger: true,
-                                })
-                              ) {
-                                void act(() => soc.deactivateUser(user.id), `${user.email} deactivated.`);
-                              }
-                            }}
-                          >
-                            Deactivate
-                          </button>
+                      <td className="user-actions-cell">
+                        {self ? (
+                          <span className="ui-muted user-actions-none">Your account</span>
                         ) : (
-                          <button className="text-button" onClick={() => void act(() => soc.reactivateUser(user.id), `${user.email} reactivated.`)}>
-                            Reactivate
-                          </button>
-                        ))}
+                          <div className="user-actions">
+                            {user.is_active && (
+                              <button
+                                className="user-action"
+                                title="Send them a link to choose a new password"
+                                onClick={() => void resetPassword(user)}
+                              >
+                                Reset password
+                              </button>
+                            )}
+                            {user.is_active ? (
+                              <button
+                                className="user-action"
+                                title="Block sign-in until reactivated"
+                                onClick={async () => {
+                                  if (
+                                    await confirmDialog({
+                                      title: `Deactivate ${user.email}?`,
+                                      message: "They are signed out everywhere and can no longer sign in. Their history stays, and you can reactivate them later.",
+                                      confirmLabel: "Deactivate",
+                                      danger: true,
+                                    })
+                                  ) {
+                                    void act(() => soc.deactivateUser(user.id), `${user.email} deactivated.`);
+                                  }
+                                }}
+                              >
+                                Deactivate
+                              </button>
+                            ) : (
+                              <button
+                                className="user-action"
+                                title="Let them sign in again"
+                                onClick={() => void act(() => soc.reactivateUser(user.id), `${user.email} reactivated.`)}
+                              >
+                                Reactivate
+                              </button>
+                            )}
+                            <button
+                              className="user-action user-action-danger"
+                              title="Remove from the organization"
+                              aria-label={`Remove ${user.email}`}
+                              onClick={() => void removeUser(user)}
+                            >
+                                Remove
+                            </button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   );
@@ -179,7 +305,10 @@ export default function UsersPage({
             setCreating(false);
             // The link appears only when SEER could not send the email, so
             // an admin can pass it on rather than the invitation being lost.
-            setSuccess(link ? `${message}\n\n${link}` : message);
+            setSuccess(message);
+            setInviteLink(link ? fullLink(link) : "");
+            setLinkKind("invite");
+            setCopied(false);
             void load();
           }}
         />

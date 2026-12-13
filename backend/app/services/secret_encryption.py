@@ -1,6 +1,5 @@
 """Encrypt and decrypt secrets used by external integrations."""
 
-import os
 
 from cryptography.fernet import Fernet, InvalidToken
 from dotenv import load_dotenv
@@ -10,11 +9,15 @@ load_dotenv()
 def _get_cipher() -> Fernet:
     """Load the integration encryption key when needed."""
 
-    key = os.getenv("INTEGRATION_ENCRYPTION_KEY")
+    from app.core import secret_store
+
+    # From the environment if set, otherwise the key generated on first start.
+    key = secret_store.get("integration_encryption_key")
 
     if not key:
         raise RuntimeError(
-            "INTEGRATION_ENCRYPTION_KEY is not configured."
+            "INTEGRATION_ENCRYPTION_KEY is not configured, and no key was "
+            "generated on first start."
         )
 
     try:

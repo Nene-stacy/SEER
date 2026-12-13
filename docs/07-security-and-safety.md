@@ -20,7 +20,7 @@ values.
 
 ## Secrets
 
-Stored integration credentials are encrypted with `INTEGRATION_ENCRYPTION_KEY`.
+Stored integration credentials are encrypted with `INTEGRATION_ENCRYPTION_KEY`, which SEER generates on first start and keeps in the `seer_secrets` volume, apart from the code and from `.env`.
 Device keys are shown once and stored hashed. Secrets found in scanned code
 are masked in findings.
 

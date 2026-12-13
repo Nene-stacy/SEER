@@ -36,12 +36,12 @@ load_dotenv()
 # access to the values within the .ini file in use.
 config = context.config
 
-database_url = os.getenv("DATABASE_URL")
+from app.core import secret_store  # noqa: E402
 
-if not database_url:
-    raise RuntimeError("DATABASE_URL is not set")
+database_url = secret_store.database_url()
 
-config.set_main_option("sqlalchemy.url", database_url)
+# The .ini parser treats "%" specially, and a URL-quoted password can hold one.
+config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
 
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.

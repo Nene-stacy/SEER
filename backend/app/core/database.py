@@ -1,4 +1,3 @@
-import os
 
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
@@ -6,10 +5,10 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 load_dotenv()
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+from app.core import secret_store  # noqa: E402
 
-if not DATABASE_URL:
-    raise RuntimeError("DATABASE_URL is not set")
+# DATABASE_URL if set; otherwise built from POSTGRES_* and the stored password.
+DATABASE_URL = secret_store.database_url()
 
 engine = create_engine(DATABASE_URL)
 
