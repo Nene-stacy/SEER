@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -54,6 +54,9 @@ class User(Base):
     totp_confirmed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # The 30-second period of the last code used to sign in. A code from
+    # that period or earlier is refused, so each code works only once.
+    totp_last_step: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     token_version: Mapped[int] = mapped_column(
         Integer,

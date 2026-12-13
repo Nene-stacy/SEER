@@ -15,5 +15,31 @@
 	# That works on a private network and shows a browser warning.
 	tls {$SEER_ACME_EMAIL:internal}
 
-	reverse_proxy api:8000
+	# On every answer, the landing page included. The API sets the same
+	# ones; see SECURITY_HEADERS in backend/app/main.py for why each exists.
+	# No Strict-Transport-Security on purpose: with Caddy's own certificate
+	# it would stop browsers from letting people past the certificate
+	# warning at all. Add it once SEER has a Let's Encrypt certificate.
+	header {
+		X-Frame-Options "DENY"
+		Content-Security-Policy "frame-ancestors 'none'"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# The public landing page (sign-up/sign-in entry point) at the site's
+	# exact root. "handle" blocks are mutually exclusive and tried in
+	# order, so this one must come first, and the catch-all below must
+	# have no matcher of its own.
+	handle / {
+		root * /srv/landing
+		file_server
+	}
+
+	# Everything else — the dashboard at /app, and the API — goes to
+	# the API container.
+	handle {
+		reverse_proxy api:8000
+	}
 }

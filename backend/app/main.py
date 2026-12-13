@@ -6,6 +6,8 @@ import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api import ai
 from app.api import investigations
 from app.api import oob as oob_api
@@ -175,6 +177,32 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Headers every answer carries. Caddy sets the same ones in front of SEER;
+# these cover the API when it is reached without Caddy (the dev server).
+#   * SEER is never shown inside another site's frame, so a page cannot
+#     overlay the sign-in form and trick someone into clicking (clickjacking).
+#   * Browsers must not guess a file's type, so an uploaded file can never
+#     be run as a script.
+#   * No Referer is sent, so the token in an invitation or reset link never
+#     leaks to another site the page loads something from.
+SECURITY_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+
+    return response
+
+
 app.include_router(auth_router)
 app.include_router(events_router)
 app.include_router(users_router)
@@ -214,3 +242,49 @@ def health():
     return {
         "status": "healthy",
     }
+
+
+# The built dashboard (frontend/dist, from `npm run build`) is mounted here
+# by compose.yaml, at the path the dashboard itself is built to be served
+# from (see frontend/vite.config.ts's "base"). The public landing page is
+# served separately, directly by Caddy, at the site's root.
+_DASHBOARD_DIR = os.getenv("SEER_DASHBOARD_DIR", "static/dashboard")
+
+
+class DashboardFiles(StaticFiles):
+    """
+    The dashboard's files, with every other /app/... path answered by the
+    dashboard itself. Links such as /app/signup, /app/accept-invite?token=
+    and /app/alerts/12 are screens of one page, not files on disk.
+    """
+
+    async def get_response(self, path, scope):
+        try:
+            response = await super().get_response(path, scope)
+        except StarletteHTTPException as error:
+            if error.status_code != 404:
+                raise
+            response = None
+
+        if response is None or response.status_code == 404:
+            # A missing asset (a .js or .css file) stays a 404, so a broken
+            # build shows up as an error rather than as a blank page.
+            if os.path.splitext(path)[1]:
+                return response or await super().get_response(path, scope)
+            return await super().get_response("index.html", scope)
+
+        return response
+
+
+if os.path.isdir(_DASHBOARD_DIR):
+    app.mount(
+        "/app",
+        DashboardFiles(directory=_DASHBOARD_DIR, html=True),
+        name="dashboard",
+    )
+else:
+    logger.info(
+        "Dashboard not mounted: %s not found. Run `npm run build` in "
+        "frontend/ before starting SEER.",
+        _DASHBOARD_DIR,
+    )

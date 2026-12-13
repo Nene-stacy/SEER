@@ -134,7 +134,7 @@ function trustSeerStep(
         `device as ${destination}. If SEER uses a public certificate (e.g. Let's ` +
         "Encrypt), skip this step and remove the tls.ca_file line below.",
       code:
-        "# On the SEER server, in the sentinel-siem folder:\n" +
+        "# On the SEER server, in the SEER folder:\n" +
         "docker compose cp caddy:/data/caddy/pki/authorities/local/root.crt ./seer-ca.crt" +
         (windows
           ? "\n# On this computer (administrator PowerShell), also trust it in Windows,\n" +
@@ -230,11 +230,7 @@ function portScanTest(ctx: GuideContext): RealTest {
     needsPortScanRule: true,
   };
 }
-
-// ---------------------------------------------------------
-// Guides by product
-// ---------------------------------------------------------
-
+//  product guide
 export const GUIDES: Record<string, Guide> = {
   seer_agent: {
     summary:

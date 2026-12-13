@@ -64,7 +64,6 @@ RUN (apt-get update \
 COPY app ./app
 COPY alembic ./alembic
 COPY alembic.ini ./alembic.ini
-COPY create_admin.py ./create_admin.py
 
 # The agent installers and the programs they download from this server.
 COPY agent/install.sh ./agent/install.sh

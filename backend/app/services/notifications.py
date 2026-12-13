@@ -48,7 +48,8 @@ def _link(path: str) -> str:
     if not config.PUBLIC_URL:
         return ""
 
-    return f"{config.PUBLIC_URL}{path}"
+    # The dashboard lives at /app; the site's root is the public landing page.
+    return f"{config.PUBLIC_URL}/app{path}"
 
 
 def recipients_for(

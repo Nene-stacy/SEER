@@ -287,3 +287,46 @@ def test_restoring_an_administrator_s_own_playbook_is_refused(env):
     admin = login("org_admin@a.test")
 
     assert client.post(f"/api/v1/playbooks/{playbook.id}/restore-default", headers=admin).status_code == 409
+
+
+def test_editing_a_playbook_keeps_its_rule_meaningful(env):
+    # The edit form sends an empty rule when the playbook answers patterns,
+    # and "*" or empty means "any rule" once the patterns are cleared.
+    client, login, _ = env
+    admin = login("org_admin@a.test")
+    playbook = client.post("/api/v1/playbooks", headers=admin, json={
+        "name": "Ours", "match_rules": ["persistence:*"],
+        "steps": [{"action": "create_incident"}],
+    }).json()
+
+    renamed = client.put(f"/api/v1/playbooks/{playbook['id']}", headers=admin, json={
+        "name": "Ours, renamed", "rule_name": "", "match_rules": ["persistence:*"],
+    }).json()
+    assert renamed["name"] == "Ours, renamed" and renamed["rule_name"] == ""
+
+    cleared = client.put(f"/api/v1/playbooks/{playbook['id']}", headers=admin, json={
+        "rule_name": "", "match_rules": [], "match_techniques": [],
+    }).json()
+    assert cleared["rule_name"] == "*"
+
+
+def test_an_edited_built_in_playbook_is_marked_and_can_be_restored(env):
+    client, login, Session = env
+    session = Session()
+    install(session)
+    session.close()
+    admin = login("org_admin@a.test")
+    built_in = next(p for p in client.get("/api/v1/playbooks", headers=admin).json() if p["built_in"])
+    steps = list(reversed(built_in["steps"]))
+
+    response = client.put(f"/api/v1/playbooks/{built_in['id']}", headers=admin, json={
+        "name": built_in["name"] + " (ours)", "steps": steps, "verify_minutes": 15,
+    })
+    assert response.status_code == 200
+    assert [s["action"] for s in response.json()["steps"]] == [s["action"] for s in steps]
+
+    library = {entry["key"]: entry for entry in client.get("/api/v1/playbooks/library", headers=admin).json()}
+    assert library[built_in["library_key"]]["changed"] is True
+
+    restored = client.post(f"/api/v1/playbooks/{built_in['id']}/restore-default", headers=admin).json()
+    assert restored["name"] == built_in["name"]

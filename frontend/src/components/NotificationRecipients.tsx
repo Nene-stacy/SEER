@@ -8,6 +8,7 @@ import {
 } from "../lib/soc";
 import { Empty, ErrorBanner, Field, Modal, SuccessBanner } from "./ui";
 import { errorText, severityLabel } from "../lib/format";
+import { confirmDialog } from "./Dialog";
 
 const BLANK = {
   name: "",
@@ -87,7 +88,16 @@ export default function NotificationRecipients({ isAdmin }: { isAdmin: boolean }
   }
 
   async function remove(recipient: NotificationRecipient) {
-    if (!window.confirm(`Stop notifying ${recipient.name}?`)) return;
+    if (
+      !(await confirmDialog({
+        title: `Stop notifying ${recipient.name}?`,
+        message: "They will no longer get alerts or findings from SEER. You can add them again at any time.",
+        confirmLabel: "Stop notifying",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
 
     try {
       await soc.deleteRecipient(recipient.id);

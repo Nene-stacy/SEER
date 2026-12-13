@@ -35,6 +35,8 @@ catch-all ("*") runs only when nothing else matched.
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
@@ -557,7 +559,20 @@ def restore_default(db: Session, playbook: Playbook) -> Playbook:
         "library_version", "minimum_severity", "steps", "verify_minutes",
     ):
         setattr(playbook, attribute, getattr(fresh, attribute))
+
+    # The shipped name too, unless another playbook of theirs now uses it.
+    if not is_shipped_name(playbook.name, template):
+        playbook.name = _name_free(db, playbook.tenant_id, template.name)
+
     return playbook
+
+
+def is_shipped_name(name: str, template: "Template") -> bool:
+    """The template's name, or the numbered form given when it was taken."""
+
+    return name == template.name or bool(
+        re.fullmatch(re.escape(template.name) + r" \(\d+\)", name or "")
+    )
 
 
 def reinstall(db: Session, tenant_id: int, key: str) -> Playbook:

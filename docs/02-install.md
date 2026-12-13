@@ -16,8 +16,8 @@
 1. Get the code.
 
    ```bash
-   git clone https://github.com/Nene-stacy/sentinel-siem.git
-   cd sentinel-siem
+   git clone https://github.com/Nene-stacy/SEER.git
+   cd SEER
    ```
 
 2. Create a `.env` file in the project root:
@@ -42,14 +42,17 @@
    Keep `INTEGRATION_ENCRYPTION_KEY` safe. It encrypts stored credentials;
    if you lose it they cannot be read again.
 
-3. Start everything.
+3. Build the dashboard, then start everything. The dashboard is built once
+   on the host (Node.js 20.19+ or 22.12+), and again after any frontend change.
 
    ```bash
+   cd frontend && npm ci && npm run build && cd ..
    docker compose up -d --build
    ```
 
    This starts the database, applies migrations (the `migrate` service),
-   starts the API, and starts Caddy, which serves SEER over HTTPS.
+   starts the API, and starts Caddy, which serves SEER over HTTPS: the
+   public landing page at `/`, and the dashboard at `/app`.
 
 4. Open `https://<SEER_SITE_ADDRESS>`.
 
@@ -58,21 +61,24 @@
    - Otherwise Caddy issues its own certificate. Browsers warn once; agents
      are given the matching root certificate when they are installed.
 
-5. Create the first administrator. The repository includes
-   `backend/create_admin.py` as a starting point for this; check it against
-   your organization name before running it:
+5. Create your account. Choose **Create account** on the landing page and
+   enter your organization's name, your email and a password of at least
+   12 characters. You become the organization's administrator and are
+   signed straight in. Then set up two-step sign-in under Settings and
+   invite your team from there.
 
-   ```bash
-   docker compose exec api python create_admin.py
-   ```
-
-   Then sign in and set up two-step sign-in under Settings.
+   The first account on a new install can always be created. After that,
+   the form is closed: your team joins by invitation, and nobody else who
+   can reach the server can create an organization on it. To let several
+   companies sign up on one SEER, set `SEER_ALLOW_SIGNUP=true` in `.env`
+   (see [Configuration](03-configuration.md#accounts)).
 
 ## Updating an existing install
 
 Replace the changed files, then:
 
 ```bash
+cd frontend && npm run build && cd ..
 docker compose up -d --build
 ```
 

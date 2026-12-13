@@ -265,9 +265,15 @@ def list_library(
             "installed": installed is not None,
             "playbook_id": installed.id if installed else None,
             "enabled": installed.enabled if installed else False,
-            "changed": bool(installed) and any(
-                getattr(installed, field) != getattr(shipped, field)
-                for field in ("steps", "minimum_severity", "match_rules", "match_techniques", "verify_minutes")
+            "changed": bool(installed) and (
+                any(
+                    getattr(installed, field) != getattr(shipped, field)
+                    for field in (
+                        "description", "rule_name", "steps", "minimum_severity",
+                        "match_rules", "match_techniques", "verify_minutes",
+                    )
+                )
+                or not playbook_library.is_shipped_name(installed.name, template)
             ),
         })
     return listing
@@ -348,6 +354,12 @@ def update_playbook(
     for field in ("match_rules", "match_techniques"):
         if field in changes:
             setattr(playbook, field, changes[field] or None)
+
+    # The same rule as when creating: an empty rule means "any rule" unless
+    # the playbook names rule patterns or techniques instead.
+    playbook.rule_name = _rule_name(
+        playbook.rule_name, playbook.match_rules or playbook.match_techniques
+    )
 
     record_audit(
         db=db,

@@ -327,6 +327,18 @@ export interface AlertStats {
   /** Keys "1".."5", always present and zero-filled. */
   by_severity: Record<string, number>;
   sources: number;
+  /** Alerts per source, largest first. */
+  by_source?: Record<string, number>;
+}
+
+/** Filters for the alert list, also used to open it from the Overview. */
+export interface AlertFilters {
+  status?: string;
+  severity?: number;
+  min_severity?: number;
+  source?: string;
+  limit?: number;
+  offset?: number;
 }
 
 export interface AiReading {
@@ -513,6 +525,21 @@ export const api = {
     });
   },
 
+  signupStatus() {
+    return request<{ open: boolean; first_install: boolean }>("/auth/signup");
+  },
+
+  signup(organizationName: string, email: string, password: string) {
+    return request<LoginResponse>("/auth/signup", {
+      method: "POST",
+      body: JSON.stringify({
+        organization_name: organizationName,
+        email,
+        password,
+      }),
+    });
+  },
+
   completeTwoFactorLogin(challenge: string, code: string) {
     return request<LoginResponse>("/auth/login/two-factor", {
       method: "POST",
@@ -580,6 +607,51 @@ export const api = {
   },
 
   /** One page of events plus the total number that match the filters. */
+  /** One page of alerts plus the total number that match the filters. */
+  async getAlertsPage(filters: AlertFilters) {
+    const params = new URLSearchParams();
+
+    Object.entries(filters).forEach(([key, value]) => {
+      if (value !== undefined && value !== null && value !== "") {
+        params.set(key, String(value));
+      }
+    });
+
+    const headers = new Headers();
+
+    if (accessToken) {
+      headers.set("Authorization", `Bearer ${accessToken}`);
+    }
+
+    const response = await fetch(`${API_BASE_URL}/alerts/?${params}`, { headers });
+
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      throw new Error(
+        typeof error?.detail === "string" ? error.detail : `Request failed (${response.status})`
+      );
+    }
+
+    return {
+      items: (await response.json()) as Alert[],
+      total: Number(response.headers.get("X-Total-Count") ?? 0),
+    };
+  },
+
+  deleteAlerts(ids: number[]) {
+    return request<{ deleted: number; deleted_ids: number[]; kept: { id: number; reason: string }[] }>(
+      "/alerts/delete",
+      { method: "POST", body: JSON.stringify({ ids }) },
+    );
+  },
+
+  deleteResolvedAlerts(olderThanDays: number) {
+    return request<{ deleted: number; kept: number }>("/alerts/delete-resolved", {
+      method: "POST",
+      body: JSON.stringify({ older_than_days: olderThanDays }),
+    });
+  },
+
   async getEvents(filters: EventFilters) {
     const params = new URLSearchParams();
 

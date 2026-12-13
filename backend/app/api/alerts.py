@@ -1,5 +1,6 @@
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -14,6 +15,7 @@ from app.models.alert import Alert
 from app.models.event import Event
 from app.models.user import User
 from app.schemas.alert import AlertIngest, AlertResponse
+from app.services import alert_deletion
 
 
 router = APIRouter(
@@ -76,10 +78,12 @@ def ingest_alert(
 
 @router.get("/", response_model=list[AlertResponse])
 def list_alerts(
+    response: Response,
     status: str | None = Query(default=None, max_length=30),
     source: str | None = Query(default=None, max_length=50),
     alert_type: str | None = Query(default=None, max_length=30),
     severity: int | None = Query(default=None, ge=1, le=5),
+    min_severity: int | None = Query(default=None, ge=1, le=5),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
@@ -102,6 +106,12 @@ def list_alerts(
 
     if severity is not None:
         query = query.filter(Alert.severity == severity)
+
+    if min_severity is not None:
+        query = query.filter(Alert.severity >= min_severity)
+
+    # How many match in all, so a page of 100 can say "of 2,340".
+    response.headers["X-Total-Count"] = str(query.count())
 
     return (
         query.order_by(Alert.created_at.desc(), Alert.id.desc())
@@ -146,6 +156,18 @@ def alert_stats(
         .all()
     }
 
+    # Per source, so the dashboard can list them and filter by one.
+    by_source = {
+        (source or "unknown"): int(total)
+        for source, total in (
+            db.query(Alert.source, func.count(Alert.id))
+            .filter(tenant)
+            .group_by(Alert.source)
+            .order_by(func.count(Alert.id).desc())
+            .limit(50)
+        )
+    }
+
     sources = (
         db.query(func.count(func.distinct(Alert.source))).filter(tenant).scalar() or 0
     )
@@ -161,6 +183,7 @@ def alert_stats(
         # them without guessing which levels are present.
         "by_severity": {str(level): severity_counts.get(level, 0) for level in range(1, 6)},
         "sources": int(sources),
+        "by_source": by_source,
     }
 
 
@@ -205,3 +228,52 @@ def explain_alert(
     db.refresh(alert)
 
     return alert
+
+
+
+# ---- deleting alerts --------------------------------------------------------
+
+
+class DeleteAlerts(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=alert_deletion.MAX_PER_REQUEST)
+
+
+class DeleteResolved(BaseModel):
+    older_than_days: int = Field(ge=0, le=3650)
+
+
+@router.post("/delete")
+def delete_alerts(
+    payload: DeleteAlerts,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(ORG_ADMIN)),
+):
+    """
+    Delete selected alerts. Administrators only, and recorded in the audit
+    log. Alerts that work still depends on are kept, with the reason.
+    """
+
+    deleted, kept = alert_deletion.delete_alerts(
+        db, current_user.organization_id, current_user.id, payload.ids
+    )
+
+    return {
+        "deleted": len(deleted),
+        "deleted_ids": deleted,
+        "kept": [{"id": alert_id, "reason": reason} for alert_id, reason in sorted(kept.items())],
+    }
+
+
+@router.post("/delete-resolved")
+def delete_resolved_alerts(
+    payload: DeleteResolved,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(ORG_ADMIN)),
+):
+    """Delete every resolved alert detected more than N days ago."""
+
+    deleted, kept = alert_deletion.delete_resolved(
+        db, current_user.organization_id, current_user.id, payload.older_than_days
+    )
+
+    return {"deleted": deleted, "kept": kept}

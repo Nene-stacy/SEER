@@ -5,6 +5,7 @@ import {
   RefreshCw,
   Search,
   X,
+  ArrowRight,
 } from "lucide-react";
 
 import {
@@ -247,7 +248,7 @@ export default function EventsPage({
                   <th>Event</th>
                   <th>Source</th>
                   <th>Host</th>
-                  <th>From → To</th>
+                  <th>From / To</th>
                   <th>User</th>
                   <th>Severity</th>
                 </tr>
@@ -269,7 +270,7 @@ export default function EventsPage({
                     <td className="ev-network">
                       {event.source_ip || "—"}
                       {(event.destination_ip || event.destination_port) && (
-                        <> → {event.destination_ip || ""}{event.destination_port ? `:${event.destination_port}` : ""}</>
+                        <span className="inline-icon-text"><ArrowRight size={13} aria-label="to" /> {event.destination_ip || ""}{event.destination_port ? `:${event.destination_port}` : ""}</span>
                       )}
                     </td>
                     <td>{event.username || "—"}</td>

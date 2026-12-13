@@ -73,7 +73,8 @@ def _link(purpose: str, token: str) -> str:
     base = config.PUBLIC_URL or ""
     path = "accept-invite" if purpose == "INVITE" else "reset-password"
 
-    return f"{base}/{path}?token={token}" if base else f"/{path}?token={token}"
+    # The dashboard lives at /app; the site's root is the public landing page.
+    return f"{base}/app/{path}?token={token}" if base else f"/app/{path}?token={token}"
 
 
 def _too_many_requests(db: Session, user_id: int) -> bool:

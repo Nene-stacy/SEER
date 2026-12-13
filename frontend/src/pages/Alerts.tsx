@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { CheckCircle2, MessageSquare, RefreshCw, Search, ShieldAlert, Zap } from "lucide-react";
+import { ArrowRight, CheckCircle2, MessageSquare, RefreshCw, Search, ShieldAlert, Trash2, Zap } from "lucide-react";
 
-import { api, type AiReading, type Alert, type SecurityEvent } from "../lib/api";
+import { api, type AiReading, type Alert, type AlertFilters, type SecurityEvent } from "../lib/api";
+import { askDialog, confirmDialog } from "../components/Dialog";
 import { soc, type InvestigationNote, type ResponseAction } from "../lib/soc";
 import {
   Drawer,
@@ -24,59 +25,194 @@ import {
 
 export default function AlertsPage({
   canWrite,
+  isAdmin = false,
+  initial,
   onChanged,
 }: {
   canWrite: boolean;
+  isAdmin?: boolean;
+  /** Filters (and an alert to open) chosen on the Overview. */
+  initial?: AlertView;
   onChanged: () => void;
 }) {
   const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [total, setTotal] = useState(0);
   const [search, setSearch] = useState("");
-  const [severity, setSeverity] = useState("All");
-  const [status, setStatus] = useState("");
+  const [severity, setSeverity] = useState(severityChoice(initial));
+  const [status, setStatus] = useState(initial?.status ?? "");
+  const [source, setSource] = useState(initial?.source ?? "");
+  const [sources, setSources] = useState<string[]>([]);
   const [selected, setSelected] = useState<Alert | null>(null);
+  const [checked, setChecked] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
 
-  const load = useCallback(async () => {
+  const filters = useMemo<AlertFilters>(() => {
+    const chosen: AlertFilters = { status: status || undefined, source: source || undefined };
+
+    if (severity === "high") chosen.min_severity = 4;
+    else if (severity) chosen.severity = Number(severity);
+
+    return chosen;
+  }, [status, severity, source]);
+
+  const load = useCallback(async (more = false) => {
     setLoading(true);
     setError("");
 
     try {
-      setAlerts(await soc.alerts(status || undefined));
+      const page = await api.getAlertsPage({ ...filters, limit: PAGE, offset: more ? alerts.length : 0 });
+      setAlerts((current) => (more ? [...current, ...page.items] : page.items));
+      setTotal(page.total);
+
+      if (!more) setChecked(new Set());
     } catch (err) {
       setError(errorText(err, "Unable to load alerts."));
     } finally {
       setLoading(false);
     }
-  }, [status]);
+    // alerts.length is read only for "load more"; a new filter starts over.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filters]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  // Sources for the filter, from the database-wide counts.
+  useEffect(() => {
+    api
+      .getAlertStats()
+      .then((stats) => setSources(Object.keys(stats.by_source ?? {})))
+      .catch(() => undefined);
+  }, []);
+
+  // Opened from the Overview with one alert in mind.
+  useEffect(() => {
+    if (!initial?.openId) return;
+    soc.alert(initial.openId).then(setSelected).catch(() => undefined);
+  }, [initial?.openId]);
+
   const visible = useMemo(() => {
     const term = search.toLowerCase();
 
-    return alerts.filter((alert) => {
-      const matchesSearch =
-        !term ||
+    if (!term) return alerts;
+
+    return alerts.filter(
+      (alert) =>
         alert.title?.toLowerCase().includes(term) ||
         alert.source?.toLowerCase().includes(term) ||
         alert.rule_name?.toLowerCase().includes(term) ||
-        String(alert.id).includes(term);
+        String(alert.id).includes(term),
+    );
+  }, [alerts, search]);
 
-      return matchesSearch && (severity === "All" || severityLabel(alert.severity) === severity);
+  const allVisibleChecked = visible.length > 0 && visible.every((alert) => checked.has(alert.id));
+
+  function toggle(id: number) {
+    setChecked((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
-  }, [alerts, search, severity]);
+  }
+
+  function toggleAll() {
+    setChecked(allVisibleChecked ? new Set() : new Set(visible.map((alert) => alert.id)));
+  }
 
   function refreshAll() {
     void load();
     onChanged();
   }
 
+  function report(result: { deleted: number; kept: { id: number; reason: string }[] }) {
+    const kept = result.kept.filter((row) => row.reason !== "No such alert.");
+    const parts = [`${result.deleted} alert${result.deleted === 1 ? "" : "s"} deleted.`];
+
+    if (kept.length) {
+      parts.push(
+        `${kept.length} kept because work still depends on ${kept.length === 1 ? "it" : "them"}: ` +
+          kept.slice(0, 3).map((row) => `#${row.id} (${row.reason.split(".")[0].toLowerCase()})`).join(", ") +
+          (kept.length > 3 ? ", …" : "") + ".",
+      );
+    }
+
+    setSuccess(parts.join(" "));
+  }
+
+  async function deleteChecked() {
+    const ids = [...checked];
+
+    if (
+      !(await confirmDialog({
+        title: `Delete ${ids.length} alert${ids.length === 1 ? "" : "s"}?`,
+        message:
+          "Their notes, finished responses and playbook runs go with them. The events " +
+          "they were raised from are kept, and the deletion is recorded in the audit log.\n\n" +
+          "Alerts in an incident still being handled, or with a response or playbook still " +
+          "running, are kept.",
+        confirmLabel: "Delete",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+
+    setError("");
+    setSuccess("");
+
+    try {
+      report(await api.deleteAlerts(ids));
+      setSelected(null);
+      refreshAll();
+    } catch (err) {
+      setError(errorText(err, "The alerts could not be deleted."));
+    }
+  }
+
+  async function clearResolved() {
+    const answer = await askDialog({
+      title: "Delete old resolved alerts?",
+      message:
+        "Every resolved alert detected longer ago than this is deleted, with its notes " +
+        "and finished responses. Open and acknowledged alerts are never touched.",
+      label: "Older than (days)",
+      placeholder: "30",
+      confirmLabel: "Delete resolved alerts",
+      danger: true,
+    });
+
+    if (answer === null) return;
+
+    const days = Number(answer);
+
+    if (!Number.isInteger(days) || days < 0 || days > 3650) {
+      setError("Enter a whole number of days, for example 30.");
+      return;
+    }
+
+    setError("");
+    setSuccess("");
+
+    try {
+      const result = await api.deleteResolvedAlerts(days);
+      setSuccess(
+        `${result.deleted} resolved alert${result.deleted === 1 ? "" : "s"} deleted` +
+          (result.kept ? `; ${result.kept} kept because an incident or response still depends on them.` : "."),
+      );
+      refreshAll();
+    } catch (err) {
+      setError(errorText(err, "The resolved alerts could not be deleted."));
+    }
+  }
+
   return (
     <div className="ev-page">
       <ErrorBanner message={error} />
+      <SuccessBanner message={success} />
 
       <section className="panel ev-panel">
         <Toolbar>
@@ -84,28 +220,49 @@ export default function AlertsPage({
             <Search size={17} />
             <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search title, rule, source or #id..." />
           </div>
-          <select value={status} onChange={(e) => setStatus(e.target.value)}>
+          <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
             <option value="">All statuses</option>
             <option value="OPEN">Open</option>
             <option value="ACKNOWLEDGED">Acknowledged</option>
             <option value="RESOLVED">Resolved</option>
           </select>
-          <select value={severity} onChange={(e) => setSeverity(e.target.value)}>
-            <option>All</option>
-            <option>Critical</option>
-            <option>High</option>
-            <option>Medium</option>
-            <option>Low</option>
-            <option>Info</option>
+          <select value={severity} onChange={(e) => setSeverity(e.target.value)} aria-label="Severity">
+            <option value="">All severities</option>
+            <option value="high">High and Critical</option>
+            {[5, 4, 3, 2, 1].map((value) => (
+              <option key={value} value={String(value)}>{severityLabel(value)}</option>
+            ))}
+          </select>
+          <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Source">
+            <option value="">All sources</option>
+            {[...new Set([...sources, ...(source ? [source] : [])])].map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
           </select>
           <button className="secondary-button" onClick={() => void load()} disabled={loading}>
             <RefreshCw size={15} className={loading ? "spin" : ""} />
             Refresh
           </button>
+          {isAdmin && (
+            <button className="secondary-button" onClick={() => void clearResolved()}>
+              <Trash2 size={15} /> Clear resolved
+            </button>
+          )}
         </Toolbar>
 
-        <div className="table-info ev-info">
-          <span>Showing {visible.length} of {alerts.length} alerts (newest 100)</span>
+        <div className="table-info ev-info alerts-info">
+          <span>
+            Showing {visible.length.toLocaleString()} of {total.toLocaleString()} alert{total === 1 ? "" : "s"}
+          </span>
+          {isAdmin && checked.size > 0 && (
+            <span className="alerts-selection">
+              {checked.size} selected
+              <button className="text-button" onClick={() => setChecked(new Set())}>Clear</button>
+              <button className="secondary-button alerts-delete" onClick={() => void deleteChecked()}>
+                <Trash2 size={14} /> Delete
+              </button>
+            </span>
+          )}
         </div>
 
         {visible.length === 0 ? (
@@ -115,6 +272,16 @@ export default function AlertsPage({
             <table className="alert-table ev-table">
               <thead>
                 <tr>
+                  {isAdmin && (
+                    <th className="check-cell">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all shown alerts"
+                        checked={allVisibleChecked}
+                        onChange={toggleAll}
+                      />
+                    </th>
+                  )}
                   <th>Alert</th>
                   <th>Source</th>
                   <th>Severity</th>
@@ -129,6 +296,16 @@ export default function AlertsPage({
                     className={selected?.id === alert.id ? "ev-row-selected" : ""}
                     onClick={() => setSelected(alert)}
                   >
+                    {isAdmin && (
+                      <td className="check-cell" onClick={(event) => event.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Select alert #${alert.id}`}
+                          checked={checked.has(alert.id)}
+                          onChange={() => toggle(alert.id)}
+                        />
+                      </td>
+                    )}
                     <td className="alert-title-cell">
                       <strong>{alert.title}</strong>
                       <span>{alert.rule_name || alert.alert_type} · #{alert.id}</span>
@@ -143,21 +320,53 @@ export default function AlertsPage({
             </table>
           </div>
         )}
+
+        {alerts.length < total && (
+          <div className="load-more">
+            <button className="secondary-button" disabled={loading} onClick={() => void load(true)}>
+              Load {Math.min(PAGE, total - alerts.length)} more
+            </button>
+          </div>
+        )}
       </section>
 
       {selected && (
         <AlertDrawer
           alert={selected}
           canWrite={canWrite}
+          canDelete={isAdmin}
           onClose={() => setSelected(null)}
           onChanged={(updated) => {
             if (updated) setSelected(updated);
+            refreshAll();
+          }}
+          onDeleted={(message) => {
+            setSelected(null);
+            setSuccess(message);
             refreshAll();
           }}
         />
       )}
     </div>
   );
+}
+
+const PAGE = 100;
+
+/** What the Overview asks the Alerts page to show. */
+export interface AlertView {
+  status?: string;
+  severity?: number;
+  /** 4 shows High and Critical. */
+  min_severity?: number;
+  source?: string;
+  /** An alert to open straight away. */
+  openId?: number;
+}
+
+function severityChoice(view?: AlertView): string {
+  if (view?.min_severity === 4) return "high";
+  return view?.severity ? String(view.severity) : "";
 }
 
 // ---------------------------------------------------------
@@ -167,13 +376,17 @@ export default function AlertsPage({
 export function AlertDrawer({
   alert,
   canWrite,
+  canDelete = false,
   onClose,
   onChanged,
+  onDeleted,
 }: {
   alert: Alert;
   canWrite: boolean;
+  canDelete?: boolean;
   onClose: () => void;
   onChanged: (updated?: Alert) => void;
+  onDeleted?: (message: string) => void;
 }) {
   const [event, setEvent] = useState<SecurityEvent | null>(null);
   const [notes, setNotes] = useState<InvestigationNote[]>([]);
@@ -252,6 +465,38 @@ export function AlertDrawer({
     }
   }
 
+  async function deleteThis() {
+    if (
+      !(await confirmDialog({
+        title: `Delete alert #${alert.id}?`,
+        message:
+          `"${alert.title}" is deleted with its notes and finished responses. The event it ` +
+          "was raised from is kept, and the deletion is recorded in the audit log.",
+        confirmLabel: "Delete alert",
+        danger: true,
+      }))
+    ) {
+      return;
+    }
+
+    setBusy(true);
+    setError("");
+
+    try {
+      const result = await api.deleteAlerts([alert.id]);
+
+      if (result.deleted === 1) {
+        onDeleted?.(`Alert #${alert.id} deleted.`);
+      } else {
+        setError(result.kept[0]?.reason ?? "The alert could not be deleted.");
+      }
+    } catch (err) {
+      setError(errorText(err, "The alert could not be deleted."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const status = alert.status.toUpperCase();
 
   return (
@@ -288,6 +533,11 @@ export function AlertDrawer({
           <button className="secondary-button" onClick={() => setModal("incident")}>
             <ShieldAlert size={14} /> Create incident
           </button>
+          {canDelete && onDeleted && (
+            <button className="secondary-button ds-danger" disabled={busy} onClick={() => void deleteThis()}>
+              <Trash2 size={14} /> Delete
+            </button>
+          )}
         </div>
       )}
 
@@ -343,7 +593,11 @@ export function AlertDrawer({
             {responses.map((item) => (
               <li key={item.id}>
                 #{item.id} <strong>{readable(item.action_name)}</strong>{" "}
-                {typeof item.parameters?.ip === "string" && `→ ${item.parameters.ip} `}
+                {typeof item.parameters?.ip === "string" && (
+                  <span className="inline-icon-text">
+                    <ArrowRight size={13} aria-hidden="true" /> {item.parameters.ip}{" "}
+                  </span>
+                )}
                 <StatusBadge status={item.status} />{" "}
                 <span className="ui-muted">
                   {item.source === "AUTOMATED" ? "automated" : "analyst"} · {timeAgo(item.requested_at)}

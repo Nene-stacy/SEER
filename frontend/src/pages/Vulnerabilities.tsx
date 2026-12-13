@@ -30,6 +30,7 @@ import {
   type VulnTarget,
 } from "../lib/api";
 import { errorText } from "../lib/format";
+import { askDialog } from "../components/Dialog";
 
 /**
  * What is wrong, before anyone attacks it.
@@ -807,9 +808,14 @@ export default function VulnerabilitiesPage({ isAdmin }: { isAdmin: boolean }) {
   }
 
   async function notFound(finding: VulnFinding) {
-    const reason = window.prompt(
-      "Why is this not a real problem? Kept so the check can be improved.",
-    );
+    const reason = await askDialog({
+      title: "Mark as not a real problem?",
+      message: `"${finding.title}" is closed as a false positive. Your reason is kept so the check can be improved.`,
+      label: "Why is this not a real problem?",
+      placeholder: "e.g. The service is not reachable from outside; the version is patched by the vendor.",
+      multiline: true,
+      confirmLabel: "Mark as false positive",
+    });
 
     if (!reason) return;
 
@@ -835,9 +841,15 @@ export default function VulnerabilitiesPage({ isAdmin }: { isAdmin: boolean }) {
   }
 
   async function accept(finding: VulnFinding) {
-    const reason = window.prompt(
-      "Why is this being accepted rather than fixed? This is kept on the record.",
-    );
+    const reason = await askDialog({
+      title: "Accept this risk instead of fixing it?",
+      message: `"${finding.title}" stays on record as an accepted risk, with your reason.`,
+      label: "Why is it being accepted?",
+      placeholder: "e.g. The system is retired next month; a firewall rule blocks access meanwhile.",
+      multiline: true,
+      confirmLabel: "Accept risk",
+      danger: true,
+    });
 
     if (!reason) return;
 

@@ -13,6 +13,7 @@ import {
 } from "../components/ui";
 import { errorText, readable, severityLabel, timeAgo } from "../lib/format";
 import NotificationRecipients from "../components/NotificationRecipients";
+import { confirmDialog, askDialog } from "../components/Dialog";
 
 const RULE_TYPES: Record<string, { label: string; help: string; threshold: number; window: number; thresholdLabel: string }> = {
   repeated_failed_logins: {
@@ -78,9 +79,14 @@ export default function SettingsPage({ isAdmin }: { isAdmin: boolean }) {
   };
 
   const turnOffTwoFactor = async () => {
-    const password = window.prompt(
-      "Enter your password to turn off two-step sign-in.",
-    );
+    const password = await askDialog({
+      title: "Turn off two-step sign-in?",
+      message: "Your account will be protected by your password alone. Confirm it's you first.",
+      label: "Your password",
+      inputType: "password",
+      confirmLabel: "Turn off",
+      danger: true,
+    });
 
     if (!password) return;
 
@@ -274,8 +280,15 @@ export default function SettingsPage({ isAdmin }: { isAdmin: boolean }) {
                             )}
                             <button
                               className="text-button ds-danger"
-                              onClick={() => {
-                                if (window.confirm(`Deactivate ${config.name}? Responses using it will fail.`)) {
+                              onClick={async () => {
+                                if (
+                                  await confirmDialog({
+                                    title: `Deactivate ${config.name}?`,
+                                    message: "Responses that use this integration will fail until it is turned back on.",
+                                    confirmLabel: "Deactivate",
+                                    danger: true,
+                                  })
+                                ) {
                                   void act(() => soc.deactivateIntegration(config.id), `${config.name} deactivated.`);
                                 }
                               }}
