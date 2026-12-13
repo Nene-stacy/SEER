@@ -4,7 +4,7 @@
 
 ### An open-source virtual Security Operations Centre for organizations with no security team.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Self-hosted](https://img.shields.io/badge/deploy-self--hosted-success.svg)](#quick-start)
 [![Docker](https://img.shields.io/badge/runs%20on-Docker%20Compose-2496ED.svg)](#quick-start)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
@@ -17,9 +17,56 @@ Self-hosted, so your logs and scan results never leave your infrastructure. No N
 
 ---
 
+## Table of contents
+
+- [Demo](#demo)
+- [Why SEER](#why-seer)
+- [What it does](#what-it-does)
+  - [Monitoring (SIEM)](#monitoring-siem)
+  - [Response (SOAR)](#response-soar)
+  - [Vulnerability assessment](#vulnerability-assessment)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+  - [AI features (optional)](#ai-features-optional)
+- [Architecture](#architecture)
+- [Documentation](#documentation)
+- [Safety by design](#safety-by-design)
+- [Credentialed scanning](#credentialed-scanning)
+- [Honest limits](#honest-limits)
+- [Roadmap](#roadmap)
+- [Development](#development)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
+
+---
+
+## Demo
+
+_
+
+<!--
+  HOW TO ADD A VIDEO TO THIS README:
+  1) Open this README on github.com and click the pencil (Edit) button.
+  2) Drag an .mp4, .mov or .webm file (under 100 MB) onto the editor.
+     GitHub uploads it to its own CDN and inserts a line like:
+        https://github.com/<user>/<repo>/assets/XXXX/your-video.mp4
+     That URL renders as an inline video player on the README page.
+  3) Commit. The player appears for everyone — no YouTube needed.
+
+  Prefer YouTube? Use a thumbnail that links to the video instead:
+     [![Watch the demo](docs/img/demo-thumb.png)](https://youtu.be/VIDEO_ID)
+-->
+
+<!-- Paste your GitHub-uploaded video URL on the next line: -->
+_A demo video will appear here._
 
 <div align="center">
+<!-- Screenshots: drop images in docs/img/ and reference them here. -->
+<!-- <em>Screenshots: dashboard · alerts · vulnerability findings — add to <code>docs/img/</code>.</em> -->
+</div>
 
+---
 
 ## Why SEER
 
@@ -61,13 +108,30 @@ SEER finds problems six ways:
 
 Findings are ranked by what matters to *your* organization — known exploitation, internet exposure, asset criticality, live attacks against the asset — and come with deadlines a small team can meet.
 
+## Requirements
+
+Install these before you start:
+
+- **Docker Engine with Compose v2.** On Windows or macOS, [Docker Desktop](https://www.docker.com/products/docker-desktop/) includes both. On Windows, Docker Desktop requires **WSL2** (Docker Desktop will prompt you to enable it if it isn't already).
+- **Git**, to clone the repository.
+- **4 CPU cores and 8 GB RAM minimum** for the core stack (API, database, frontend, scanning engines). Give Docker at least this much if you're on Docker Desktop, where resources are capped separately from the host.
+- **~10 GB free disk space** for images, the database and scan data; more if you expect a large volume of events or long-term retention.
+- **A reachable hostname or IP** for the machine SEER runs on (used for TLS and for agents/log shippers to reach it).
+- **Python 3** (only if generating secrets locally the way the Quick start below shows — any machine with Python works, it doesn't need to be the SEER host).
+
+Optional, only if you turn on AI alert explanations:
+
+- **+8 GB RAM** on top of the above for the default 7B model (16 GB total recommended) on a CPU-only host, or any modern **GPU** for faster responses — see [AI features](#ai-features-optional) below for lighter model options on smaller boxes.
+
+SEER itself is tested on Linux hosts and on Windows via Docker Desktop/WSL2. The optional Windows monitoring agent runs natively on Windows (PowerShell) outside of Docker.
+
 ## Quick start
 
 Requires **Docker with Compose v2**.
 
 ```bash
-git clone https://github.com/Nene-stacy/sentinel-siem.git
-cd sentinel-siem
+git clone https://github.com/Nene-stacy/SEER.git
+cd SEER
 ```
 
 Create `.env` in the project root:
@@ -188,4 +252,4 @@ Please report vulnerabilities in SEER **privately** to the maintainers rather th
 
 ## License
 
-SEER is released under the [MIT License](LICENSE) — free to use, modify and distribute, including commercially, with attribution. See the [LICENSE](LICENSE) file for the full text.
+SEER is released under the [GNU General Public License v3.0](LICENSE) — free to use, modify and distribute, including commercially, but any distributed version (including a modified one) must stay open source under the same license and come with its source code. See the [LICENSE](LICENSE) file for the full text.
